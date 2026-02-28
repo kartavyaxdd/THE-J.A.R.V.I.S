@@ -1,0 +1,22 @@
+import React from "react";
+import { createBrowserRouter, Navigate } from "react-router";
+import { Layout } from "./components/Layout";
+import { Chat } from "./pages/Chat";
+import { Activity } from "./pages/Activity";
+import { Monitoring } from "./pages/Monitoring";
+import { Settings } from "./pages/Settings";
+
+export const router = createBrowserRouter([
+  {
+    path: "/",
+    Component: Layout,
+    children: [
+      { index: true, element: <Navigate to="/chat" replace /> },
+      { path: "chat", Component: Chat },
+      { path: "activity", Component: Activity },
+      { path: "monitoring", Component: Monitoring },
+      { path: "settings", Component: Settings },
+      { path: "*", element: <Navigate to="/chat" replace /> },
+    ],
+  },
+]);

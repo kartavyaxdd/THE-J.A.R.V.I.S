@@ -1,0 +1,660 @@
+import React, { useState, useRef, useEffect, useCallback } from "react";
+import { motion, AnimatePresence } from "motion/react";
+import {
+  Send,
+  Paperclip,
+  Mic,
+  MicOff,
+  Volume2,
+  VolumeX,
+  Copy,
+  Check,
+  Globe,
+  MessageCircle,
+  Sparkles,
+  Layers,
+  Search as SearchIcon,
+  Code,
+  Clock,
+  ChevronDown,
+  ChevronRight,
+  Loader2,
+  X,
+  Image as ImageIcon,
+  History,
+  Monitor,
+} from "lucide-react";
+import { agentStream, chatSessions, type AgentStreamCallbacks } from "@/lib/api";
+
+interface ThinkingStep {
+  id: string;
+  title: string;
+  content: string;
+  confidence: number;
+}
+
+interface ActivityIndicator {
+  type: string;
+  text: string;
+}
+
+interface ChatMessage {
+  id: string;
+  role: "user" | "assistant";
+  content: string;
+  timestamp: Date;
+  thinkingSteps?: ThinkingStep[];
+  activity?: ActivityIndicator;
+}
+
+type ChatMode = "general" | "realtime";
+
+interface SessionInfo {
+  session_id: string;
+  preview?: string;
+  message_count?: number;
+  updated_at?: number;
+  device_name?: string;
+}
+
+const greetingByTime = () => {
+  const h = new Date().getHours();
+  if (h < 12) return "Good morning.";
+  if (h < 17) return "Good afternoon.";
+  return "Good evening.";
+};
+
+const quickChips = [
+  { label: "What can you do?", icon: Sparkles },
+  { label: "Summarize my day", icon: Clock },
+  { label: "Write some code", icon: Code },
+  { label: "Search the web", icon: Globe },
+  { label: "What's on my screen?", icon: Monitor },
+];
+
+const activityIcons: Record<string, React.ElementType> = {
+  searching: SearchIcon,
+  coding: Code,
+  remembering: Clock,
+  thinking: Sparkles,
+  executing: Loader2,
+  analyzing_screen: Monitor,
+};
+
+function confidenceToNum(c: string): number {
+  if (c === "high") return 95;
+  if (c === "medium") return 75;
+  return 50;
+}
+
+/* ═══════════════════════════════════════════
+   Sub-components
+   ═══════════════════════════════════════════ */
+
+function MessageBubble({ message }: { message: ChatMessage }) {
+  const [copied, setCopied] = useState(false);
+  const [stepsOpen, setStepsOpen] = useState(false);
+  const isUser = message.role === "user";
+
+  const copyText = () => {
+    navigator.clipboard.writeText(message.content);
+    setCopied(true);
+    setTimeout(() => setCopied(false), 2000);
+  };
+
+  const renderContent = (text: string) => {
+    const lines = text.split("\n");
+    const elements: React.ReactNode[] = [];
+    let inCodeBlock = false;
+    let codeLines: string[] = [];
+    let codeLang = "";
+
+    lines.forEach((line, li) => {
+      if (line.startsWith("```")) {
+        if (!inCodeBlock) {
+          inCodeBlock = true;
+          codeLang = line.slice(3).trim();
+          codeLines = [];
+        } else {
+          inCodeBlock = false;
+          elements.push(
+            <div key={`code-${li}`} className="my-2 rounded-xl overflow-hidden border border-white/[0.06]">
+              {codeLang && (
+                <div className="px-3 py-1.5 bg-white/[0.03] border-b border-white/[0.04] text-[9px] text-white/20 font-mono uppercase tracking-wider">
+                  {codeLang}
+                </div>
+              )}
+              <pre className="p-3 bg-white/[0.015] overflow-x-auto">
+                <code className="text-[11px] text-[#00D4FF]/70 font-mono leading-relaxed">
+                  {codeLines.join("\n")}
+                </code>
+              </pre>
+            </div>
+          );
+        }
+        return;
+      }
+      if (inCodeBlock) { codeLines.push(line); return; }
+      if (line.trim() === "") { elements.push(<div key={`br-${li}`} className="h-2" />); return; }
+
+      let formatted: React.ReactNode = line;
+      const boldParts = line.split(/\*\*(.*?)\*\*/g);
+      if (boldParts.length > 1) {
+        formatted = boldParts.map((part, pi) =>
+          pi % 2 === 1 ? (
+            <span key={pi} className="text-white/80" style={{ fontWeight: 600 }}>{part}</span>
+          ) : (
+            <span key={pi}>{formatInlineCode(part)}</span>
+          )
+        );
+      } else {
+        formatted = formatInlineCode(line);
+      }
+
+      if (line.match(/^[-*]\s/)) {
+        elements.push(
+          <div key={`li-${li}`} className="flex items-start gap-2 pl-1">
+            <span className="text-[#7C6AEF]/50 mt-0.5">·</span>
+            <span>{formatted}</span>
+          </div>
+        );
+        return;
+      }
+      if (line.match(/^\d+\.\s/)) {
+        const num = line.match(/^(\d+)\./)?.[1];
+        const rest = line.replace(/^\d+\.\s/, "");
+        const rp = rest.split(/\*\*(.*?)\*\*/g);
+        const rf = rp.length > 1
+          ? rp.map((part, pi) =>
+            pi % 2 === 1 ? <span key={pi} className="text-white/80" style={{ fontWeight: 600 }}>{part}</span> : <span key={pi}>{part}</span>
+          )
+          : rest;
+        elements.push(
+          <div key={`ol-${li}`} className="flex items-start gap-2 pl-1">
+            <span className="text-[#00D4FF]/40 text-[10px] mt-0.5 w-3">{num}.</span>
+            <span>{rf}</span>
+          </div>
+        );
+        return;
+      }
+      if (typeof formatted === "string" && formatted.startsWith("*") && formatted.endsWith("*")) {
+        elements.push(<p key={`p-${li}`} className="text-white/25 italic">{formatted.slice(1, -1)}</p>);
+        return;
+      }
+      elements.push(<p key={`p-${li}`}>{formatted}</p>);
+    });
+    return elements;
+  };
+
+  function formatInlineCode(text: string): React.ReactNode {
+    const parts = text.split(/`([^`]+)`/g);
+    if (parts.length <= 1) return text;
+    return parts.map((part, i) =>
+      i % 2 === 1 ? (
+        <code key={i} className="px-1.5 py-0.5 rounded bg-white/[0.05] text-[#00D4FF]/70 font-mono text-[10px]">{part}</code>
+      ) : (
+        <span key={i}>{part}</span>
+      )
+    );
+  }
+
+  return (
+    <motion.div
+      initial={{ opacity: 0, y: 10 }}
+      animate={{ opacity: 1, y: 0 }}
+      transition={{ duration: 0.3 }}
+      className={`flex ${isUser ? "justify-end" : "justify-start"} group`}
+    >
+      <div className={`max-w-[75%] ${isUser ? "items-end" : "items-start"} flex flex-col gap-1`}>
+        {message.activity && (
+          <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} className="flex items-center gap-2 px-3 py-1.5 rounded-lg bg-[#F59E0B]/5 border border-[#F59E0B]/10 mb-1">
+            {React.createElement(activityIcons[message.activity.type] || Loader2, { className: "w-3 h-3 text-[#F59E0B]/60" })}
+            <span className="text-[10px] text-[#F59E0B]/60">{message.activity.text}</span>
+          </motion.div>
+        )}
+        {message.thinkingSteps && message.thinkingSteps.length > 0 && (
+          <div className="mb-1 w-full">
+            <button onClick={() => setStepsOpen((v) => !v)} className="flex items-center gap-1.5 text-[10px] text-white/20 hover:text-white/35 transition-colors">
+              {stepsOpen ? <ChevronDown className="w-3 h-3" /> : <ChevronRight className="w-3 h-3" />}
+              <Sparkles className="w-3 h-3 text-[#7C6AEF]/40" />
+              <span>{message.thinkingSteps.length} thinking step{message.thinkingSteps.length > 1 ? "s" : ""}</span>
+            </button>
+            <AnimatePresence>
+              {stepsOpen && (
+                <motion.div initial={{ opacity: 0, height: 0 }} animate={{ opacity: 1, height: "auto" }} exit={{ opacity: 0, height: 0 }} className="overflow-hidden">
+                  <div className="mt-1.5 space-y-1.5 pl-4 border-l border-[#7C6AEF]/10">
+                    {message.thinkingSteps.map((step) => (
+                      <div key={step.id} className="p-2 rounded-lg bg-[#7C6AEF]/[0.04] border border-[#7C6AEF]/[0.06]">
+                        <div className="flex items-center gap-2 mb-0.5">
+                          <span className="text-[10px] text-[#7C6AEF]/60">{step.title}</span>
+                          <div className="w-1.5 h-1.5 rounded-full" style={{ backgroundColor: step.confidence >= 90 ? "#51CF66" : step.confidence >= 70 ? "#FCC419" : "#FF6B6B" }} />
+                        </div>
+                        <p className="text-[10px] text-white/25">{step.content}</p>
+                      </div>
+                    ))}
+                  </div>
+                </motion.div>
+              )}
+            </AnimatePresence>
+          </div>
+        )}
+        <div className={`relative rounded-2xl px-4 py-3 ${isUser ? "bg-[#7C6AEF]/10 border border-[#7C6AEF]/15 rounded-br-md" : "bg-white/[0.03] border border-white/[0.06] rounded-bl-md"}`}>
+          <div className="text-[12px] text-white/55 leading-relaxed space-y-1">{renderContent(message.content)}</div>
+          <button onClick={copyText} className="absolute -bottom-3 right-2 p-1 rounded-md bg-[#0A0A0F] border border-white/[0.06] text-white/15 hover:text-white/40 opacity-0 group-hover:opacity-100 transition-all">
+            {copied ? <Check className="w-3 h-3 text-[#4ECDC4]" /> : <Copy className="w-3 h-3" />}
+          </button>
+        </div>
+        <span className={`text-[9px] text-white/10 px-2 ${isUser ? "text-right" : "text-left"}`}>
+          {message.timestamp.toLocaleTimeString("en-US", { hour: "2-digit", minute: "2-digit" })}
+        </span>
+      </div>
+    </motion.div>
+  );
+}
+
+function TypingIndicator() {
+  return (
+    <motion.div initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -8 }} className="flex justify-start">
+      <div className="flex items-center gap-2 px-4 py-3 rounded-2xl rounded-bl-md bg-white/[0.03] border border-white/[0.06]">
+        <div className="flex items-center gap-1">
+          {[0, 1, 2].map((i) => (
+            <motion.div key={i} className="w-1.5 h-1.5 rounded-full bg-[#7C6AEF]" animate={{ opacity: [0.3, 1, 0.3], scale: [0.85, 1, 0.85] }} transition={{ duration: 1, repeat: Infinity, delay: i * 0.2 }} />
+          ))}
+        </div>
+        <span className="text-[10px] text-white/20">JARVIS is thinking...</span>
+      </div>
+    </motion.div>
+  );
+}
+
+function ActivityBanner({ text }: { text: string }) {
+  return (
+    <motion.div initial={{ opacity: 0, y: 5 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }} className="flex justify-start">
+      <div className="flex items-center gap-2 px-3 py-1.5 rounded-lg bg-[#F59E0B]/5 border border-[#F59E0B]/10">
+        <Loader2 className="w-3 h-3 text-[#F59E0B]/60 animate-spin" />
+        <span className="text-[10px] text-[#F59E0B]/60">{text}</span>
+      </div>
+    </motion.div>
+  );
+}
+
+/* ═══════════════════════════════════════════
+   Main Chat Component
+   ═══════════════════════════════════════════ */
+
+export function Chat() {
+  const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [input, setInput] = useState("");
+  const [mode, setMode] = useState<ChatMode>("general");
+  const [isTyping, setIsTyping] = useState(false);
+  const [ttsEnabled, setTtsEnabled] = useState(false);
+  const [micActive, setMicActive] = useState(false);
+  const [attachedImage, setAttachedImage] = useState<string | null>(null);
+  const [currentActivity, setCurrentActivity] = useState<string | null>(null);
+  const [sessionId, setSessionId] = useState<string | null>(null);
+  const [showHistory, setShowHistory] = useState(false);
+  const [sessions, setSessions] = useState<SessionInfo[]>([]);
+  const [loadingSessions, setLoadingSessions] = useState(false);
+
+  const chatEndRef = useRef<HTMLDivElement>(null);
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const abortRef = useRef<AbortController | null>(null);
+  const pendingThinkingRef = useRef<ThinkingStep[]>([]);
+  const pendingActivityRef = useRef<ActivityIndicator | null>(null);
+  const pendingTextRef = useRef("");
+  const audioQueueRef = useRef<HTMLAudioElement[]>([]);
+  const playingRef = useRef(false);
+
+  const playNextAudio = useCallback(() => {
+    const q = audioQueueRef.current;
+    if (q.length === 0) { playingRef.current = false; return; }
+    playingRef.current = true;
+    const a = q.shift()!;
+    a.onended = () => playNextAudio();
+    a.play().catch(() => playNextAudio());
+  }, []);
+
+  const scrollToBottom = useCallback(() => {
+    chatEndRef.current?.scrollIntoView({ behavior: "smooth" });
+  }, []);
+
+  useEffect(() => { scrollToBottom(); }, [messages, isTyping, currentActivity, scrollToBottom]);
+
+  useEffect(() => {
+    if (textareaRef.current) {
+      textareaRef.current.style.height = "auto";
+      textareaRef.current.style.height = Math.min(textareaRef.current.scrollHeight, 160) + "px";
+    }
+  }, [input]);
+
+  const loadHistory = useCallback(async () => {
+    setLoadingSessions(true);
+    try {
+      const data = await chatSessions.list();
+      const arr = Array.isArray(data) ? data : data?.sessions || [];
+      setSessions(arr.map((s: any) => ({
+        session_id: s.session_id,
+        preview: s.preview || s.last_message || s.session_id,
+        message_count: s.message_count ?? s.messages?.length ?? 0,
+        updated_at: s.updated_at,
+        device_name: s.device_name,
+      })));
+    } catch { setSessions([]); }
+    setLoadingSessions(false);
+  }, []);
+
+  const loadSession = useCallback(async (sid: string) => {
+    try {
+      const data = await chatSessions.history(sid);
+      const msgs = data?.messages || [];
+      setMessages(msgs.map((m: any, i: number) => ({
+        id: `loaded-${i}-${Date.now()}`,
+        role: m.role,
+        content: m.content,
+        timestamp: new Date(),
+      })));
+      setSessionId(sid);
+      setShowHistory(false);
+    } catch { }
+  }, []);
+
+  const startNewChat = useCallback(() => {
+    setMessages([]);
+    setSessionId(null);
+    setShowHistory(false);
+    pendingTextRef.current = "";
+    pendingThinkingRef.current = [];
+    pendingActivityRef.current = null;
+  }, []);
+
+  const sendMessage = (text?: string) => {
+    const content = text || input.trim();
+    if (!content && !attachedImage) return;
+
+    const userMsg: ChatMessage = {
+      id: `u-${Date.now()}`,
+      role: "user",
+      content: attachedImage ? `${content}\n\n[Image attached]` : content,
+      timestamp: new Date(),
+    };
+
+    setMessages((prev) => [...prev, userMsg]);
+    setInput("");
+    setAttachedImage(null);
+    setIsTyping(true);
+    setCurrentActivity(null);
+
+    if (textareaRef.current) textareaRef.current.style.height = "auto";
+
+    pendingThinkingRef.current = [];
+    pendingActivityRef.current = null;
+    pendingTextRef.current = "";
+
+    const callbacks: AgentStreamCallbacks = {
+      onActivity(step, message) {
+        setCurrentActivity(message);
+        pendingActivityRef.current = { type: step, text: message };
+      },
+      onThinking(title, content, confidence) {
+        pendingThinkingRef.current = [
+          ...pendingThinkingRef.current,
+          { id: `t-${Date.now()}-${Math.random()}`, title, content, confidence: confidenceToNum(confidence) },
+        ];
+      },
+      onChunk(chunk) {
+        setIsTyping(false);
+        setCurrentActivity(null);
+        pendingTextRef.current += chunk;
+        const txt = pendingTextRef.current;
+        const steps = [...pendingThinkingRef.current];
+        const act = pendingActivityRef.current;
+        setMessages((prev) => {
+          const last = prev[prev.length - 1];
+          if (last && last.id === "streaming") {
+            return [...prev.slice(0, -1), { ...last, content: txt, thinkingSteps: steps, activity: act ?? undefined }];
+          }
+          return [
+            ...prev,
+            { id: "streaming", role: "assistant", content: txt, timestamp: new Date(), thinkingSteps: steps, activity: act ?? undefined },
+          ];
+        });
+      },
+      onAudio(base64) {
+        const audio = new Audio(`data:audio/mp3;base64,${base64}`);
+        audioQueueRef.current.push(audio);
+        if (!playingRef.current) playNextAudio();
+      },
+      onMetadata(_mode, sid) {
+        if (sid) setSessionId(sid);
+      },
+      onDone(sid) {
+        if (sid) setSessionId(sid);
+        setIsTyping(false);
+        setCurrentActivity(null);
+        setMessages((prev) =>
+          prev.map((m) => (m.id === "streaming" ? { ...m, id: `a-${Date.now()}` } : m))
+        );
+      },
+      onError(msg) {
+        setIsTyping(false);
+        setCurrentActivity(null);
+        setMessages((prev) => [
+          ...prev.filter((m) => m.id !== "streaming"),
+          { id: `err-${Date.now()}`, role: "assistant", content: `⚠ Error: ${msg}`, timestamp: new Date() },
+        ]);
+      },
+    };
+
+    abortRef.current = agentStream(content, sessionId, callbacks, {
+      tts: ttsEnabled,
+      mode: mode === "realtime" ? "realtime" : undefined,
+    });
+  };
+
+  const handleKeyDown = (e: React.KeyboardEvent) => {
+    if (e.key === "Enter" && !e.shiftKey) {
+      e.preventDefault();
+      sendMessage();
+    }
+  };
+
+  // Hotkey release trigger for external Whispr (Ctrl + Windows Key)
+  useEffect(() => {
+    const pressedKeys = new Set<string>();
+    let sendTimeout: any = null;
+
+    const onGlobalKeyDown = (e: KeyboardEvent) => {
+      pressedKeys.add(e.key);
+    };
+
+    const onGlobalKeyUp = (e: KeyboardEvent) => {
+      const isCtrl = pressedKeys.has("Control");
+      const isWin = pressedKeys.has("Meta") || pressedKeys.has("OS");
+
+      if (isCtrl && isWin && (e.key === "Control" || e.key === "Meta" || e.key === "OS")) {
+        // Combo released
+        if (sendTimeout) clearTimeout(sendTimeout);
+        sendTimeout = setTimeout(() => {
+          const sendBtn = document.getElementById("send-button") as HTMLButtonElement;
+          if (sendBtn && !sendBtn.disabled) {
+            sendBtn.click();
+          }
+        }, 1000);
+      }
+      pressedKeys.delete(e.key);
+    };
+
+    window.addEventListener("keydown", onGlobalKeyDown);
+    window.addEventListener("keyup", onGlobalKeyUp);
+    return () => {
+      window.removeEventListener("keydown", onGlobalKeyDown);
+      window.removeEventListener("keyup", onGlobalKeyUp);
+      if (sendTimeout) clearTimeout(sendTimeout);
+    };
+  }, []);
+
+  const handleImageAttach = () => fileInputRef.current?.click();
+  const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (file) setAttachedImage(file.name);
+    if (fileInputRef.current) fileInputRef.current.value = "";
+  };
+
+  const hasMessages = messages.length > 0;
+
+  return (
+    <div className="h-full flex flex-col">
+      {/* Sub-header: Mode switch + History */}
+      <div className="flex items-center justify-between px-6 py-2.5 border-b border-white/[0.03] flex-shrink-0">
+        <div className="flex items-center gap-1">
+          <button onClick={() => { setShowHistory((v) => !v); if (!showHistory) loadHistory(); }} className={`p-1.5 rounded-lg transition-colors ${showHistory ? "text-[#00D4FF] bg-[#00D4FF]/10" : "text-white/15 hover:text-white/30"}`}>
+            <History className="w-3.5 h-3.5" />
+          </button>
+          {sessionId && (
+            <button onClick={startNewChat} className="ml-1 px-2 py-1 text-[10px] text-white/20 hover:text-white/40 hover:bg-white/[0.03] rounded-lg transition-colors">
+              + New Chat
+            </button>
+          )}
+        </div>
+        <div className="flex items-center bg-white/[0.03] border border-white/[0.06] rounded-xl p-0.5 relative">
+          <motion.div
+            className="absolute top-0.5 bottom-0.5 rounded-lg bg-white/[0.06]"
+            animate={{ left: mode === "general" ? "2px" : "50%", width: "calc(50% - 2px)" }}
+            transition={{ duration: 0.2, ease: "easeInOut" }}
+          />
+          <button onClick={() => setMode("general")} className={`relative z-10 flex items-center gap-1.5 px-3 py-1.5 text-[11px] rounded-lg transition-colors ${mode === "general" ? "text-white/70" : "text-white/25 hover:text-white/40"}`}>
+            <MessageCircle className="w-3 h-3" />General
+          </button>
+          <button onClick={() => setMode("realtime")} className={`relative z-10 flex items-center gap-1.5 px-3 py-1.5 text-[11px] rounded-lg transition-colors ${mode === "realtime" ? "text-white/70" : "text-white/25 hover:text-white/40"}`}>
+            <Globe className="w-3 h-3" />Realtime
+          </button>
+        </div>
+        <div className="w-8" />
+      </div>
+
+      {/* Chat History Panel */}
+      <AnimatePresence>
+        {showHistory && (
+          <motion.div initial={{ opacity: 0, height: 0 }} animate={{ opacity: 1, height: "auto" }} exit={{ opacity: 0, height: 0 }} className="border-b border-white/[0.04] overflow-hidden">
+            <div className="max-h-64 overflow-y-auto p-3 space-y-1">
+              {loadingSessions && <p className="text-[11px] text-white/20 text-center py-4">Loading...</p>}
+              {!loadingSessions && sessions.length === 0 && <p className="text-[11px] text-white/20 text-center py-4">No previous chats</p>}
+              {sessions.map((s) => (
+                <button
+                  key={s.session_id}
+                  onClick={() => loadSession(s.session_id)}
+                  className={`w-full text-left px-3 py-2 rounded-lg hover:bg-white/[0.04] transition-colors ${sessionId === s.session_id ? "bg-white/[0.04] border border-[#7C6AEF]/15" : ""}`}
+                >
+                  <p className="text-[11px] text-white/50 truncate">{s.preview}</p>
+                  <div className="flex items-center gap-2 mt-0.5">
+                    <span className="text-[9px] text-white/15 font-mono">{s.message_count} msgs</span>
+                    {s.device_name && <span className="text-[9px] text-white/10">{s.device_name}</span>}
+                    {s.updated_at && <span className="text-[9px] text-white/10">{new Date(s.updated_at * 1000).toLocaleDateString()}</span>}
+                  </div>
+                </button>
+              ))}
+            </div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      {/* Chat area */}
+      <div className="flex-1 overflow-y-auto px-6 py-4">
+        {!hasMessages ? (
+          <div className="h-full flex flex-col items-center justify-center">
+            <motion.div initial={{ opacity: 0, scale: 0.9 }} animate={{ opacity: 1, scale: 1 }} transition={{ duration: 0.5 }} className="flex flex-col items-center gap-4 max-w-md">
+              <div className="w-16 h-16 rounded-2xl bg-gradient-to-br from-[#7C6AEF]/15 to-[#00D4FF]/10 border border-[#7C6AEF]/15 flex items-center justify-center">
+                <Layers className="w-7 h-7 text-[#7C6AEF]/50" />
+              </div>
+              <div className="text-center space-y-1.5">
+                <h2 className="text-xl text-white/80 tracking-wide">{greetingByTime()}</h2>
+                <p className="text-sm text-white/25">How may I assist you today?</p>
+              </div>
+              <div className="flex flex-wrap items-center justify-center gap-2 mt-4">
+                {quickChips.map((chip) => (
+                  <motion.button key={chip.label} whileHover={{ scale: 1.02 }} whileTap={{ scale: 0.97 }} onClick={() => sendMessage(chip.label)} className="flex items-center gap-2 px-4 py-2 rounded-xl bg-white/[0.03] border border-white/[0.06] hover:bg-white/[0.05] hover:border-white/[0.1] transition-all">
+                    <chip.icon className="w-3.5 h-3.5 text-[#7C6AEF]/50" />
+                    <span className="text-[11px] text-white/40">{chip.label}</span>
+                  </motion.button>
+                ))}
+              </div>
+              <p className="text-[10px] text-white/10 mt-6">{mode === "general" ? "General Mode — LLM chat" : "Realtime Mode — Live web search + LLM"}</p>
+            </motion.div>
+          </div>
+        ) : (
+          <div className="space-y-5 max-w-3xl mx-auto">
+            {messages.map((msg) => (
+              <MessageBubble key={msg.id} message={msg} />
+            ))}
+            <AnimatePresence>
+              {currentActivity && <ActivityBanner text={currentActivity} />}
+            </AnimatePresence>
+            <AnimatePresence>{isTyping && !currentActivity && <TypingIndicator />}</AnimatePresence>
+            <div ref={chatEndRef} />
+          </div>
+        )}
+      </div>
+
+      {/* Input bar */}
+      <div className="flex-shrink-0 border-t border-white/[0.04] bg-[#0A0A0F]/90 backdrop-blur-xl px-6 py-3">
+        <div className="max-w-3xl mx-auto">
+          <AnimatePresence>
+            {attachedImage && (
+              <motion.div initial={{ opacity: 0, height: 0 }} animate={{ opacity: 1, height: "auto" }} exit={{ opacity: 0, height: 0 }} className="mb-2">
+                <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg bg-white/[0.03] border border-white/[0.06]">
+                  <ImageIcon className="w-3 h-3 text-[#7C6AEF]/50" />
+                  <span className="text-[10px] text-white/40">{attachedImage}</span>
+                  <button onClick={() => setAttachedImage(null)} className="p-0.5 text-white/20 hover:text-white/50 transition-colors"><X className="w-3 h-3" /></button>
+                </div>
+              </motion.div>
+            )}
+          </AnimatePresence>
+          <div className="flex items-end gap-2">
+            <div className="flex-1 relative">
+              <textarea
+                ref={textareaRef}
+                value={input}
+                onChange={(e) => setInput(e.target.value)}
+                onKeyDown={handleKeyDown}
+                placeholder="Ask Jarvis anything..."
+                maxLength={32000}
+                rows={1}
+                className="w-full resize-none bg-white/[0.03] border border-white/[0.06] rounded-xl px-4 py-2.5 pr-32 text-[12px] text-white placeholder-white/15 focus:outline-none focus:border-[#7C6AEF]/20 focus:bg-white/[0.04] transition-all leading-relaxed"
+                style={{ minHeight: 42 }}
+              />
+              <div className="absolute right-2 bottom-1.5 flex items-center gap-0.5">
+                <input ref={fileInputRef} type="file" accept="image/*" className="hidden" onChange={handleFileChange} />
+                <button onClick={handleImageAttach} className="p-1.5 text-white/15 hover:text-white/35 transition-colors rounded-lg hover:bg-white/[0.03]"><Paperclip className="w-3.5 h-3.5" /></button>
+                <button onClick={() => setMicActive((v) => !v)} className={`p-1.5 rounded-lg transition-colors ${micActive ? "text-[#FF6B6B] bg-[#FF6B6B]/10" : "text-white/15 hover:text-white/35 hover:bg-white/[0.03]"}`}>
+                  {micActive ? <MicOff className="w-3.5 h-3.5" /> : <Mic className="w-3.5 h-3.5" />}
+                </button>
+                <button onClick={() => setTtsEnabled((v) => !v)} className={`p-1.5 rounded-lg transition-colors ${ttsEnabled ? "text-[#4ECDC4] bg-[#4ECDC4]/10" : "text-white/15 hover:text-white/35 hover:bg-white/[0.03]"}`}>
+                  {ttsEnabled ? <Volume2 className="w-3.5 h-3.5" /> : <VolumeX className="w-3.5 h-3.5" />}
+                </button>
+                <motion.button
+                  id="send-button"
+                  whileTap={{ scale: 0.9 }}
+                  onClick={() => sendMessage()}
+                  disabled={!input.trim() && !attachedImage}
+                  className={`p-1.5 rounded-lg transition-all ${input.trim() || attachedImage ? "text-white bg-[#7C6AEF]/20 hover:bg-[#7C6AEF]/30" : "text-white/10 cursor-not-allowed"}`}
+                >
+                  <Send className="w-3.5 h-3.5" />
+                </motion.button>
+              </div>
+            </div>
+          </div>
+          <div className="flex items-center justify-between mt-1.5 px-1">
+            <div className="flex items-center gap-2">
+              <span className="text-[9px] text-white/10">{mode === "general" ? "General Mode" : "Realtime Mode"}</span>
+              {mode === "realtime" && (
+                <span className="text-[9px] text-[#4ECDC4]/30 flex items-center gap-1"><Globe className="w-2.5 h-2.5" />Web search active</span>
+              )}
+            </div>
+            <span className="text-[9px] text-white/10 font-mono">{input.length.toLocaleString()} / 32,000</span>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}

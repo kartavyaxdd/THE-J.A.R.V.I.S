@@ -1,0 +1,2860 @@
+import os
+os.environ.setdefault("HF_HUB_OFFLINE", "1")
+os.environ.setdefault("TRANSFORMERS_OFFLINE", "1")
+
+import base64
+import re
+import json
+import logging
+import asyncio
+import threading
+import time
+import uuid
+from pathlib import Path
+from queue import Empty, Queue
+
+import numpy as np
+from contextlib import asynccontextmanager
+from typing import Optional, List, Dict
+import uvicorn
+
+import edge_tts
+
+import hashlib
+from config import VOICE_TTS_VOICE, CHATS_DATA_DIR, BASE_DIR, JARVIS_PIN, CROSS_DEVICE_CODE, PC_COMMAND_CODE, SOUL_DATA_DIR
+from app.services.usage_tracker import UsageTracker
+from fastapi.responses import JSONResponse
+
+# ── Auth token (deterministic SHA-256 of PIN so no state needed) ──────────────
+_AUTH_ENABLED = bool(JARVIS_PIN)
+_VALID_TOKEN  = hashlib.sha256(f"jarvis-v1:{JARVIS_PIN}".encode()).hexdigest() if _AUTH_ENABLED else None
+# Paths that are ALWAYS public (page shell + auth routes)
+_AUTH_SKIP_PATHS = {"/", "/auth/status", "/auth/login", "/auth/verify",
+                    "/auth/cross-device", "/auth/cross-device-status",
+                    "/auth/pc-command", "/auth/pc-command-status",
+                    "/health", "/docs", "/openapi.json", "/redoc"}
+
+# Cross-device unlock token (separate from login PIN)
+_CROSS_DEVICE_LOCKED = bool(CROSS_DEVICE_CODE)
+_CROSS_DEVICE_TOKEN  = hashlib.sha256(f"jarvis-xdev:{CROSS_DEVICE_CODE}".encode()).hexdigest() if _CROSS_DEVICE_LOCKED else None
+
+# PC command override token — lets mobile users run server-side tasks after entering a code
+_PC_CMD_LOCKED = bool(PC_COMMAND_CODE)
+_PC_CMD_TOKEN  = hashlib.sha256(f"jarvis-pc:{PC_COMMAND_CODE}".encode()).hexdigest() if _PC_CMD_LOCKED else None
+# Only these API prefixes require auth — everything else (static, page) is public
+_AUTH_PROTECTED_PREFIXES = ("/chat", "/agent", "/voice", "/soul", "/settings",
+                             "/reminders", "/stats", "/graph", "/skill")
+
+# ── TTS config ───────────────────────────────────────────────────────────────
+TTS_VOICE = VOICE_TTS_VOICE
+TTS_RATE = os.getenv("TTS_RATE", "+22%")
+
+# ── Sentence splitter for inline TTS (ported from Learn-and-delete) ──────────
+_SENTENCE_END_RE = re.compile(r'(?<=[.!?])\s+')
+
+SPLIT_RE = re.compile(r"(?<=[.!?,\s;:])\s+")
+# Larger TTS chunks = fewer transitions = smoother, less stuttering playback
+_MIN_WORDS_FIRST = 6
+_MIN_WORDS = 10
+_MERGE_IF_WORDS = 6
+
+
+def _split_sentences_ld(buf: str):
+    """Split buffer into complete sentences by word count (L&D algorithm)."""
+    parts = SPLIT_RE.split(buf)
+    if len(parts) <= 1:
+        return [], buf
+    raw = [p.strip() for p in parts if p.strip()]
+    sentences = []
+    pending = ""
+    for s in raw:
+        min_req = _MIN_WORDS_FIRST if not sentences else _MIN_WORDS
+        if len(s.split()) >= min_req:
+            if pending:
+                sentences.append(pending)
+                pending = ""
+            sentences.append(s)
+        else:
+            pending = (pending + " " + s).strip() if pending else s
+    if pending:
+        sentences.append(pending)
+    return sentences, ""
+
+
+def _merge_short(sentences):
+    """Merge very short fragments into preceding sentence."""
+    if not sentences:
+        return []
+    merged = []
+    i = 0
+    while i < len(sentences):
+        cur = sentences[i]
+        j = i + 1
+        while j < len(sentences) and len(sentences[j].split()) < _MERGE_IF_WORDS:
+            cur = cur + " " + sentences[j]
+            j += 1
+        merged.append(cur)
+        i = j
+    return merged
+
+
+def _split_sentences(text: str) -> List[str]:
+    """Split text into sentences, merging fragments shorter than 20 chars."""
+    parts = [p.strip() for p in _SENTENCE_END_RE.split(text.strip()) if p.strip()]
+    if not parts:
+        return [text.strip()] if text.strip() else []
+    merged: List[str] = [parts[0]]
+    for part in parts[1:]:
+        if len(merged[-1]) < 20:
+            merged[-1] = merged[-1] + " " + part
+        else:
+            merged.append(part)
+    return merged
+
+
+def _generate_tts_sync(text: str, voice: str, rate: str) -> bytes:
+    """Generate TTS audio synchronously (runs inside ThreadPoolExecutor)."""
+    async def _inner():
+        communicate = edge_tts.Communicate(text=text, voice=voice, rate=rate)
+        parts = []
+        async for chunk in communicate.stream():
+            if chunk["type"] == "audio":
+                parts.append(chunk["data"])
+        return b"".join(parts)
+
+    return asyncio.run(_inner())
+
+
+from app.services.thread_manager import ThreadManager as _TM
+tts_pool = _TM.get()._io_pool  # reuse centralized IO pool for TTS
+
+
+from fastapi import BackgroundTasks, FastAPI, File, Form, HTTPException, Request, UploadFile, WebSocket, WebSocketDisconnect
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse, Response, StreamingResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel
+
+from app.models import (
+    ChatRequest,
+    ChatResponse,
+    TTSRequest,
+    AutomationRequest,
+    AutomationResponse,
+    NotificationRequest,
+    NotificationResponse,
+    AgentRequest,
+    AgentResponse,
+    SkillItem,
+    SoulStateResponse,
+    LearningJournalResponse,
+    IntrospectionResponse,
+    ScreenAnalyzeRequest,
+)
+from app.services.vector_store import VectorStoreService
+from app.services.groq_service import GroqService
+from app.services.realtime_service import RealtimeGroqService
+from app.services.chat_service import ChatService
+from app.services.automation_service import AutomationService
+from app.services.notification_service import NotificationService
+from app.services.skill_service import SkillService
+from app.services.nlp_service import NLPService
+from app.services.agent_service import AgentService
+from app.services.research_service import ResearchService
+from app.services.code_execution_service import CodeExecutionService
+from app.services.tool_executor_service import ToolExecutorService
+from app.services.undo_service import UndoService
+from app.services.vision_service import VisionService
+from app.services.screen_service import ScreenService
+from app.services.document_ingestion_service import DocumentIngestionService
+# STT now uses Groq Whisper API (groq_stt_service)
+from app.services.tts_service import TTSService
+from app.services.voice_service import VoiceService
+from app.services.vad_service import VADService
+from app.services.reminder_service import ReminderService
+from app.services.telegram_service import TelegramService
+from app.services.telegram_bot_service import TelegramBotService
+from app.services.settings_service import SettingsService
+from app.tools.base import ToolRegistry
+from app.tools.core_tools import create_core_tools
+# Soul services
+from app.services.memory_service import MemoryService
+from app.services.personality_engine import PersonalityEngine
+from app.services.self_learning_service import SelfLearningService
+from app.services.context_awareness_service import ContextAwarenessService
+from app.services.introspection_service import IntrospectionService
+from app.services.proactive_service import ProactiveService
+from app.services.graph_service import GraphService
+from app.services.long_term_memory import LongTermMemory
+from app.services.reasoning_engine import ReasoningEngine
+from app.services.goal_service import GoalService
+from app.services.morning_report_service import MorningReportService
+from app.services.fact_checker import FactChecker
+
+# User-friendly message when Groq rate limit (daily token quota) is exceeded.
+RATE_LIMIT_MESSAGE = (
+    "You've reached your daily API limit for this assistant. "
+    "Your credits will reset in a few hours, or you can upgrade your plan for more. "
+    "Please try again later."
+)
+
+
+def _is_rate_limit_error(e: Exception) -> bool:
+    """True if the exception is a Groq rate limit (429 / tokens per day)."""
+    msg = str(e).lower()
+    return "429" in str(e) or "rate limit" in msg or "tokens per day" in msg
+
+
+# ------------------------------------------------------------
+# LOGGING
+# ------------------------------------------------------------
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s | %(levelname)-8s | %(name)-20s | %(message)s",
+    datefmt="%Y-%m-%d %H:%M:%S",
+)
+
+logger = logging.getLogger("J.A.R.V.I.S")
+
+
+# ------------------------------------------------------------
+# GLOBAL SERVICE REFERENCES
+# ------------------------------------------------------------
+vector_store_service: VectorStoreService = None
+groq_service: GroqService = None
+realtime_service: RealtimeGroqService = None
+chat_service: ChatService = None
+automation_service: AutomationService = None
+notification_service: NotificationService = None
+skill_service: SkillService = None
+research_service: ResearchService = None
+agent_service: AgentService = None
+# Soul services
+memory_service: MemoryService = None
+personality_engine: PersonalityEngine = None
+self_learning_service: SelfLearningService = None
+context_awareness_service: ContextAwarenessService = None
+introspection_service: IntrospectionService = None
+proactive_service: ProactiveService = None
+graph_service: GraphService = None
+vision_service: VisionService = None
+screen_service: ScreenService = None
+ingestion_service: DocumentIngestionService = None
+voice_service: VoiceService = None
+vad_service: VADService = None
+stt_service = None  # Groq Whisper STT
+reminder_service: ReminderService = None
+long_term_memory: LongTermMemory = None
+reasoning_engine: ReasoningEngine = None
+goal_service: GoalService = None
+morning_report_service: MorningReportService = None
+fact_checker: FactChecker = None
+telegram_bot_service: TelegramBotService = None
+
+
+def print_title():
+    """Print the J.A.R.V.I.S banner to the console when the server starts."""
+    title = """
++----------------------------------------------+
+|                                              |
+|   J A R V I S                                |
+|                                              |
+|   Just A Rather Very Intelligent System      |
+|                                              |
++----------------------------------------------+
+"""
+    print(title)
+
+
+def _generate_pwa_icons():
+    """Generate simple 192x192 and 512x512 PNG icons for the PWA if they don't exist."""
+    frontend_dir = BASE_DIR / "frontend"
+    sizes = [192, 512]
+    needed = [s for s in sizes if not (frontend_dir / f"icon-{s}.png").exists()]
+    if not needed:
+        return
+    try:
+        from PIL import Image, ImageDraw, ImageFont
+        for size in needed:
+            img = Image.new("RGBA", (size, size), (10, 10, 15, 255))
+            draw = ImageDraw.Draw(img)
+            # Rounded square background
+            margin = size // 10
+            draw.rounded_rectangle([margin, margin, size - margin, size - margin],
+                                   radius=size // 5, fill=(124, 106, 239, 255))
+            # Letter J centred
+            font_size = size // 2
+            try:
+                font = ImageFont.truetype("arial.ttf", font_size)
+            except Exception:
+                font = ImageFont.load_default()
+            bbox = draw.textbbox((0, 0), "J", font=font)
+            tw, th = bbox[2] - bbox[0], bbox[3] - bbox[1]
+            draw.text(((size - tw) // 2 - bbox[0], (size - th) // 2 - bbox[1]),
+                      "J", font=font, fill=(255, 255, 255, 255))
+            img.save(str(frontend_dir / f"icon-{size}.png"))
+            logger.info(f"Generated PWA icon: icon-{size}.png")
+    except ImportError:
+        # Pillow not installed — create minimal valid 1x1 PNGs as placeholder
+        # (browser will still install PWA, just without a nice icon)
+        _minimal_png = (
+            b'\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01'
+            b'\x08\x02\x00\x00\x00\x90wS\xde\x00\x00\x00\x0cIDATx\x9cc\xf8\x0f\x00'
+            b'\x00\x01\x01\x00\x05\x18\xd8N\x00\x00\x00\x00IEND\xaeB`\x82'
+        )
+        for size in needed:
+            (frontend_dir / f"icon-{size}.png").write_bytes(_minimal_png)
+    except Exception as e:
+        logger.warning(f"Could not generate PWA icons: {e}")
+
+
+# ------------------------------------------------------------
+# LIFESPAN (STARTUP / SHUTDOWN)
+# ------------------------------------------------------------
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    global vector_store_service, groq_service, realtime_service, chat_service
+    global automation_service, notification_service
+    global skill_service, agent_service
+    global memory_service, personality_engine, self_learning_service
+    global context_awareness_service, introspection_service, proactive_service, graph_service, vision_service, screen_service, ingestion_service
+    global voice_service, vad_service, stt_service, reminder_service
+    global long_term_memory, reasoning_engine, goal_service, fact_checker
+    global telegram_bot_service
+
+    print_title()
+
+    logger.info("=" * 60)
+    logger.info("J.A.R.V.I.S - Starting Up...")
+    logger.info("=" * 60)
+
+    # ── Generate PWA icons if missing ─────────────────────────────────────────
+    _generate_pwa_icons()
+
+    # Initialize usage tracker persistence
+    UsageTracker.get().set_persist_path(BASE_DIR / "database" / "usage_stats.json")
+
+    # Initialize settings service
+    SettingsService.init(BASE_DIR / "database" / "settings.json")
+
+    # ── Pre-flight: validate required environment variables before touching any service ──
+    from config import GROQ_API_KEYS, GROQ_MODEL, TAVILY_API_KEY
+    _missing = []
+    if not GROQ_API_KEYS:
+        _missing.append("GROQ_API_KEY  (required — get one free at https://console.groq.com)")
+    if not GROQ_MODEL:
+        _missing.append("GROQ_MODEL    (required — e.g. llama-3.3-70b-versatile)")
+    if _missing:
+        _msg = (
+            "\n\n  ╔══════════════════════════════════════════════════╗\n"
+            "  ║  MISSING REQUIRED ENVIRONMENT VARIABLES          ║\n"
+            "  ╠══════════════════════════════════════════════════╣\n"
+            + "".join(f"  ║  • {v:<46}║\n" for v in _missing)
+            + "  ╠══════════════════════════════════════════════════╣\n"
+            "  ║  Create a .env file in the project root and      ║\n"
+            "  ║  add the missing keys, then restart.             ║\n"
+            "  ╚══════════════════════════════════════════════════╝\n"
+        )
+        logger.error(_msg)
+        raise RuntimeError("Missing required environment variables. See above.")
+    if not TAVILY_API_KEY:
+        logger.warning(
+            "TAVILY_API_KEY not set — Realtime (web search) mode will be unavailable. "
+            "Get a free key at https://tavily.com"
+        )
+    logger.info("Pre-flight checks passed.")
+
+    try:
+        from app.services.thread_manager import ThreadManager
+        tm = ThreadManager.get()
+        from config import SOUL_DATA_DIR, SOUL_INTROSPECTION_INTERVAL, LEARNING_DATA_DIR
+
+        logger.info("Initializing vector store service...")
+        vector_store_service = VectorStoreService()
+        vector_store_service.create_vector_store()
+        logger.info("Vector store initialized successfully")
+
+        logger.info("Initializing document ingestion service (PDF/DOCX/CSV)...")
+        ingestion_service = DocumentIngestionService(vector_store_service)
+        logger.info("Document ingestion service initialized")
+
+        logger.info("Initializing Groq service (general queries)...")
+        groq_service = GroqService(vector_store_service)
+        logger.info("Groq service initialized successfully")
+
+        logger.info("Initializing Realtime Groq service (with Tavily search)...")
+        realtime_service = RealtimeGroqService(vector_store_service)
+        logger.info("Realtime Groq service initialized successfully")
+
+        logger.info("Initializing notification service...")
+        notification_service = NotificationService()
+        logger.info("Notification service initialized successfully")
+
+        logger.info("Initializing soul services...")
+        memory_service = MemoryService(SOUL_DATA_DIR)
+        logger.info("  Memory service initialized (mood: %s)", memory_service.get_current_mood())
+
+        personality_engine = PersonalityEngine(SOUL_DATA_DIR)
+        logger.info("  Personality engine initialized (depth: %.2f)", personality_engine.get_relationship_depth())
+
+        self_learning_service = SelfLearningService(LEARNING_DATA_DIR, SOUL_DATA_DIR)
+        self_learning_service.set_vector_store(vector_store_service)
+        logger.info("  Self-learning service initialized (%d facts)", self_learning_service.get_total_learnings())
+
+        context_awareness_service = ContextAwarenessService(SOUL_DATA_DIR)
+        logger.info("  Context awareness service initialized")
+
+        introspection_service = IntrospectionService(
+            soul_data_dir=SOUL_DATA_DIR,
+            memory_service=memory_service,
+            personality_engine=personality_engine,
+            learning_service=self_learning_service,
+            context_service=context_awareness_service,
+            reflection_interval=SOUL_INTROSPECTION_INTERVAL,
+        )
+        logger.info("  Introspection service initialized")
+
+        graph_service = GraphService(soul_data_dir=Path(SOUL_DATA_DIR), groq_service=groq_service)
+        logger.info("  Knowledge graph service initialized (%d nodes)", graph_service.graph.number_of_nodes())
+        # Run codebase indexing in background thread after startup
+        def _run_index():
+            import time as _time
+            _time.sleep(10)  # let server settle before heavy I/O
+            graph_service.index_codebase()
+        _idx_thread = threading.Thread(target=_run_index, daemon=True, name="codebase-indexer")
+        _idx_thread.start()
+        tm.register_daemon("codebase-indexer", _idx_thread, oneshot=True)
+        logger.info("All soul services initialized successfully")
+
+        logger.info("Initializing Tier 1 Foundation services...")
+        long_term_memory = LongTermMemory(soul_data_dir=Path(SOUL_DATA_DIR), groq_service=groq_service, vector_store=vector_store_service)
+        logger.info("  Long-term memory initialized (%d episodes)", long_term_memory.get_stats().get("total_episodes", 0))
+
+        reasoning_engine = ReasoningEngine(groq_service=groq_service)
+        logger.info("  Chain-of-thought reasoning engine initialized")
+
+        goal_service = GoalService(soul_data_dir=Path(SOUL_DATA_DIR))
+        logger.info("  Goal tracking service initialized (%d goals)", len(goal_service.list_goals()))
+
+        logger.info("Initializing automation service...")
+        automation_service = AutomationService()
+        logger.info("Automation service initialized successfully")
+
+        logger.info("Initializing skill service...")
+        skill_service = SkillService()
+        logger.info("Skill service initialized successfully")
+
+        logger.info("Initializing research service...")
+        research_service = ResearchService(realtime_service, groq_service)
+        logger.info("Research service initialized successfully")
+
+        logger.info("Initializing code execution service...")
+        code_execution_service = CodeExecutionService()
+        logger.info("Code execution service initialized successfully")
+
+        logger.info("Initializing vision service (Groq primary, Ollama fallback)...")
+        vision_service = VisionService()
+
+        logger.info("Initializing screen service...")
+        screen_service = ScreenService()
+        logger.info("Screen service initialized")
+
+        # ProactiveService wired AFTER goal_service and screen_service so it gets real instances
+        proactive_service = ProactiveService(
+            soul_data_dir=Path(SOUL_DATA_DIR),
+            context_service=context_awareness_service,
+            groq_service=groq_service,
+            goal_service=goal_service,
+            screen_service=screen_service,
+            reminder_service=None,
+            telegram_service=None,
+        )
+        proactive_service.start()
+        tm.register_daemon("proactive", proactive_service._thread)
+        logger.info("  Proactive companion service started")
+
+        fact_checker = FactChecker(groq_service=groq_service)
+        fact_checker._research = research_service
+        logger.info("  Fact verification engine initialized")
+        logger.info("Tier 1 Foundation services initialized successfully")
+
+        logger.info("Initializing reminder service...")
+        reminder_service = ReminderService(BASE_DIR / "database" / "reminders.json")
+        if hasattr(reminder_service, '_scheduler_thread'):
+            tm.register_daemon("reminder-scheduler", reminder_service._scheduler_thread)
+        logger.info("Reminder service initialized")
+
+        logger.info("Initializing chat service (with soul integration)...")
+        chat_service = ChatService(
+            groq_service=groq_service,
+            realtime_service=realtime_service,
+            memory_service=memory_service,
+            personality_engine=personality_engine,
+            self_learning_service=self_learning_service,
+            context_awareness_service=context_awareness_service,
+            introspection_service=introspection_service,
+            graph_service=graph_service,
+        )
+        chat_service._ltm = long_term_memory
+        chat_service._goals = goal_service
+        logger.info("Chat service initialized (soul-integrated + Tier 1)")
+
+        logger.info("Initializing Telegram service...")
+        try:
+            tg_svc = TelegramService()
+            logger.info("Telegram service initialized successfully")
+            
+            if reminder_service:
+                reminder_service.telegram_service = tg_svc
+                logger.info("Reminder service updated with Telegram notifications")
+            if proactive_service:
+                proactive_service._reminders = reminder_service
+                proactive_service._telegram = tg_svc
+                logger.info("Proactive service updated with reminder + Telegram integrations")
+        except Exception as e:
+            logger.warning("Telegram service init failed: %s", e)
+            tg_svc = None
+
+        logger.info("Initializing tool framework...")
+        tool_registry = ToolRegistry()
+        core_tools = create_core_tools(
+            code_execution_service=code_execution_service,
+            automation_service=automation_service,
+            realtime_service=realtime_service,
+            groq_service=groq_service,
+            self_learning_service=self_learning_service,
+            vector_store_service=vector_store_service,
+            graph_service=graph_service,
+            vision_service=vision_service,
+            screen_service=screen_service,
+            ingestion_service=ingestion_service,
+            reminder_service=reminder_service,
+            goal_service=goal_service,
+            fact_checker=fact_checker,
+            long_term_memory=long_term_memory,
+            telegram_service=tg_svc,
+        )
+        for tool in core_tools:
+            tool_registry.register(tool)
+        undo_service = UndoService()
+        tool_executor = ToolExecutorService(tool_registry, undo_service=undo_service)
+        logger.info(f"Tool framework initialized with {len(core_tools)} tools")
+
+        logger.info("Initializing NLP service (intent, sentiment, sarcasm/idiom)...")
+        nlp_service = NLPService(groq_service)
+        logger.info("NLP service initialized (uses fast model)")
+
+        logger.info("Initializing agent service...")
+        agent_service = AgentService(
+            groq_service=groq_service,
+            chat_service=chat_service,
+            automation_service=automation_service,
+            notification_service=notification_service,
+            skill_service=skill_service,
+            graph_service=graph_service,
+            realtime_service=realtime_service,
+            research_service=research_service,
+            code_execution_service=code_execution_service,
+            tool_executor=tool_executor,
+            nlp_service=nlp_service,
+            undo_service=undo_service,
+        )
+        logger.info("Agent service initialized successfully")
+
+
+        tts_svc = None
+        logger.info("Initializing voice service (STT + TTS + mic)...")
+        try:
+            from app.services.groq_stt_service import GroqSTTService
+            stt_service = GroqSTTService()
+            tts_svc = TTSService()
+            voice_service = VoiceService(agent_service=agent_service, stt_service=stt_service, tts_service=tts_svc)
+            logger.info("Voice service initialized (STT: Groq Whisper)")
+        except Exception as e:
+            logger.warning("Voice service init failed (voice mode unavailable): %s", e)
+            voice_service = None
+
+        logger.info("Initializing Silero VAD service...")
+        try:
+            vad_service = VADService()
+        except Exception as e:
+            logger.warning("VAD service init failed: %s", e)
+            vad_service = None
+
+        logger.info("=" * 60)
+        logger.info("Service Status:")
+        logger.info("  - Vector Store: Ready")
+        logger.info("  - Groq AI (General): Ready")
+        logger.info("  - Groq AI (Realtime): Ready")
+        logger.info("  - Chat Service: Ready (soul-integrated)")
+        logger.info("  - Automation Service: Ready")
+        logger.info("  - Notification Service: Ready")
+        logger.info("  - Skill Service: Ready")
+        logger.info("  - Research Service: Ready")
+        logger.info("  - Vision Service: Ready (Groq + Ollama fallback)")
+        logger.info("  - Document Ingestion: Ready (PDF/DOCX/CSV)")
+        logger.info("  - Voice Mode: %s", "Ready (edge-tts + Groq Whisper)" if voice_service else "Unavailable")
+        logger.info("  - Agent Service: Ready")
+        logger.info("  -- Soul Layer --")
+        logger.info("  - Memory Service (Mood): Ready [%s]", memory_service.get_current_mood())
+        logger.info("  - Personality Engine: Ready [depth=%.2f]", personality_engine.get_relationship_depth())
+        logger.info("  - Self-Learning: Ready [%d facts]", self_learning_service.get_total_learnings())
+        logger.info("  - Context Awareness: Ready")
+        logger.info("  - Introspection: Ready")
+        logger.info("  - Knowledge Graph: Ready [%d edges]", graph_service.graph.number_of_edges())
+        logger.info("  - Proactive Companion Service: Ready (Running in background)")
+
+        logger.info("=" * 60)
+        logger.info("J.A.R.V.I.S is online and ready!")
+        logger.info("API: http://localhost:8000")
+        logger.info("Docs: http://localhost:8000/docs")
+        logger.info("Initializing Telegram bot service...")
+        try:
+            if tg_svc is None:
+                tg_svc = TelegramService()
+            telegram_bot_service = TelegramBotService(
+                agent_service=agent_service, 
+                telegram_service=tg_svc,
+                vision_service=vision_service,
+                stt_service=stt_service,
+                tts_service=tts_svc,
+                screen_service=screen_service,
+            )
+            telegram_bot_service.start()
+            tm.register_daemon("telegram-bot", telegram_bot_service._thread)
+            logger.info("Telegram Bot service initialized and started")
+        except Exception as e:
+            logger.warning("Telegram Bot service init failed: %s", e)
+
+        logger.info("Initializing Morning Report Service...")
+        global morning_report_service
+        try:
+            if tg_svc is None:
+                tg_svc = TelegramService()
+                if reminder_service:
+                    reminder_service.telegram_service = tg_svc
+            morning_report_service = MorningReportService(
+                goal_service=goal_service,
+                memory_service=memory_service,
+                self_learning_service=self_learning_service,
+                long_term_memory=long_term_memory,
+                telegram_service=tg_svc,
+                database_dir=SOUL_DATA_DIR.parent,
+                context_awareness_service=context_awareness_service,
+                reminder_service=reminder_service,
+            )
+            morning_report_service.check_and_send_morning_report()
+            logger.info("Morning Report Service initialized")
+        except Exception as e:
+            logger.warning("Morning Report Service init failed: %s", e)
+
+        logger.info("=" * 60)
+
+        yield
+
+        logger.info("\nShutting down J.A.R.V.I.S...")
+        if voice_service and voice_service.is_active:
+            voice_service.stop()
+            logger.info("Voice mode stopped.")
+        if chat_service:
+            for session_id in list(chat_service.sessions.keys()):
+                chat_service.save_chat_session(session_id)
+        tm.shutdown(wait=False)
+        logger.info("All sessions saved. Goodbye!")
+
+    except Exception as e:
+        logger.error(f"Fatal error during startup: {e}", exc_info=True)
+        raise
+
+
+# ------------------------------------------------------------
+# FASTAPI APP AND CORS
+# ------------------------------------------------------------
+app = FastAPI(
+    title="J.A.R.V.I.S API",
+    description="Just A Rather Very Intelligent System",
+    lifespan=lifespan
+)
+
+_CORS_ORIGINS = [
+    "http://localhost:8000",
+    "http://127.0.0.1:8000",
+    "http://localhost:3000",   # dev server if ever used
+    "http://127.0.0.1:3000",
+]
+# Allow extra origins from env (comma-separated) for LAN / custom setups.
+_extra = os.getenv("CORS_EXTRA_ORIGINS", "").strip()
+if _extra:
+    _CORS_ORIGINS += [o.strip() for o in _extra.split(",") if o.strip()]
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=_CORS_ORIGINS,
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+
+# ── Auth Middleware ────────────────────────────────────────────────────────────
+@app.middleware("http")
+async def auth_middleware(request: Request, call_next):
+    if not _AUTH_ENABLED:
+        return await call_next(request)
+    path = request.url.path
+    # Always allow: page shell, auth endpoints, static assets, docs
+    if path in _AUTH_SKIP_PATHS or not path.startswith(_AUTH_PROTECTED_PREFIXES):
+        return await call_next(request)
+    # Allow SPA navigation (browser requesting HTML, not API JSON calls)
+    accept = request.headers.get("accept", "")
+    if "text/html" in accept and request.method == "GET":
+        return await call_next(request)
+    # Check token in header or cookie
+    token = (request.headers.get("X-Auth-Token")
+             or request.cookies.get("jarvis_token")
+             or "")
+    if token != _VALID_TOKEN:
+        return JSONResponse({"error": "Unauthorized", "auth_required": True}, status_code=401)
+    return await call_next(request)
+
+
+# ── Auth Endpoints ─────────────────────────────────────────────────────────────
+@app.get("/auth/status")
+async def auth_status():
+    return {"required": _AUTH_ENABLED}
+
+
+@app.get("/auth/verify")
+async def auth_verify(request: Request):
+    """Check if the token in the request header/cookie is valid."""
+    if not _AUTH_ENABLED:
+        return {"valid": True}
+    token = (request.headers.get("X-Auth-Token")
+             or request.cookies.get("jarvis_token")
+             or "")
+    return {"valid": (token == _VALID_TOKEN)}
+
+
+@app.post("/auth/login")
+async def auth_login(body: dict):
+    if not _AUTH_ENABLED:
+        return {"ok": True, "token": "no-auth"}
+    pin = str(body.get("pin", "")).strip()
+    token = hashlib.sha256(f"jarvis-v1:{pin}".encode()).hexdigest()
+    if token != _VALID_TOKEN:
+        return JSONResponse({"ok": False, "error": "Wrong PIN"}, status_code=401)
+    response = JSONResponse({"ok": True, "token": token})
+    response.set_cookie("jarvis_token", token, max_age=30 * 24 * 3600, httponly=False, samesite="lax")
+    return response
+
+
+@app.post("/auth/cross-device")
+async def cross_device_unlock(body: dict):
+    """Verify the cross-device secret code. Returns a session token on success."""
+    if not _CROSS_DEVICE_LOCKED:
+        return {"ok": True, "token": "unlocked", "locked": False}
+    code = str(body.get("code", "")).strip()
+    token = hashlib.sha256(f"jarvis-xdev:{code}".encode()).hexdigest()
+    if token != _CROSS_DEVICE_TOKEN:
+        return JSONResponse({"ok": False, "error": "Wrong code"}, status_code=401)
+    return {"ok": True, "token": token, "locked": True}
+
+
+@app.get("/auth/cross-device-status")
+async def cross_device_status():
+    return {"locked": _CROSS_DEVICE_LOCKED}
+
+
+@app.post("/auth/pc-command")
+async def pc_command_auth(body: dict):
+    """Verify the PC-command code. Returns a session token on success."""
+    if not _PC_CMD_LOCKED:
+        return {"ok": True, "token": "no-lock"}
+    code = str(body.get("code", "")).strip()
+    token = hashlib.sha256(f"jarvis-pc:{code}".encode()).hexdigest()
+    if token != _PC_CMD_TOKEN:
+        return JSONResponse({"ok": False, "error": "Wrong code"}, status_code=401)
+    return {"ok": True, "token": token}
+
+
+@app.get("/auth/pc-command-status")
+async def pc_command_status():
+    return {"locked": _PC_CMD_LOCKED}
+
+
+# ── Device identification helper ──────────────────────────────────────────────
+def _get_device_info(request: Request) -> tuple[str, str]:
+    """
+    Extract device_id and device_name from request headers.
+    Sent by the frontend as X-Device-Id and X-Device-Name.
+    Falls back to 'default' / 'Desktop' when not present.
+    """
+    from app.services.chat_service import DEFAULT_DEVICE_ID, DEFAULT_DEVICE_NAME
+    device_id   = (request.headers.get("X-Device-Id")   or "").strip() or DEFAULT_DEVICE_ID
+    device_name = (request.headers.get("X-Device-Name") or "").strip() or DEFAULT_DEVICE_NAME
+    # Sanitise: no path traversal, reasonable length
+    import re
+    device_id = re.sub(r"[^a-zA-Z0-9_\-]", "_", device_id)[:64]
+    return device_id, device_name
+
+
+# ------------------------------------------------------------
+# API ENDPOINTS
+# ------------------------------------------------------------
+
+@app.get("/health")
+async def health():
+    return {
+        "status": "healthy",
+        "vector_store": vector_store_service is not None,
+        "groq_service": groq_service is not None,
+        "realtime_service": realtime_service is not None,
+        "chat_service": chat_service is not None,
+        "automation_service": automation_service is not None,
+        "notification_service": notification_service is not None,
+        "skill_service": skill_service is not None,
+        "agent_service": agent_service is not None,
+        "voice_service": voice_service is not None,
+        "screen_service": screen_service is not None,
+    }
+
+
+@app.get("/health/deep", tags=["System"])
+async def health_deep():
+    """Full system health report — every service, background thread, and resource."""
+    from app.services.thread_manager import ThreadManager
+
+    tracker = UsageTracker.get()
+    tm = ThreadManager.get()
+
+    report = {
+        "status": "healthy",
+        # ── Core Services ──
+        "services": {
+            "groq":          groq_service is not None,
+            "realtime":      realtime_service is not None,
+            "chat":          chat_service is not None,
+            "agent":         agent_service is not None,
+            "automation":    automation_service is not None,
+            "skills":        skill_service is not None,
+            "voice":         voice_service is not None,
+            "vector_store":  vector_store_service is not None,
+        },
+        # ── Soul Services ──
+        "soul": {
+            "memory":        memory_service is not None,
+            "personality":   personality_engine is not None,
+            "learning":      self_learning_service is not None,
+            "context":       context_awareness_service is not None,
+            "introspection": introspection_service is not None,
+            "graph":         graph_service is not None,
+        },
+        # ── Tier 1 Foundation ──
+        "foundation": {
+            "long_term_memory": long_term_memory is not None,
+            "reasoning_engine": reasoning_engine is not None,
+            "goal_service":     goal_service is not None,
+            "fact_checker":     fact_checker is not None,
+            "ltm_episodes":     long_term_memory.get_stats().get("total_episodes", 0) if long_term_memory else 0,
+            "active_goals":     len(goal_service.list_goals("active")) if goal_service else 0,
+        },
+        # ── Cost State ──
+        "cost_controls": tracker.get_cost_status(),
+        # ── Thread Manager ──
+        "threading": tm.health_report(),
+        # ── Context Budget ──
+        "soul_context_budget_chars": chat_service._SOUL_BUDGET_CHARS if chat_service else 0,
+    }
+
+    critical = ["groq", "chat", "agent"]
+    for svc in critical:
+        if not report["services"].get(svc):
+            report["status"] = "degraded"
+            break
+
+    if not report["threading"].get("daemons_healthy", True):
+        report["status"] = "degraded"
+
+    return report
+
+
+@app.get("/stats/usage")
+async def get_usage_stats():
+    """Return session and lifetime token usage + cost breakdown."""
+    return UsageTracker.get().get_stats()
+
+
+# ── Settings ───────────────────────────────────────────────────────
+@app.get("/settings")
+async def get_settings():
+    """Return current user settings + schema (allowed values)."""
+    svc = SettingsService.get()
+    return {"settings": svc.get_all(), "schema": svc.get_schema()}
+
+
+@app.post("/settings")
+async def update_settings(patch: dict):
+    """Partially update settings. Returns the full updated settings object."""
+    svc = SettingsService.get()
+    updated = svc.update(patch)
+
+    # Hot-apply voice change to TTS service
+    if "tts_voice" in patch and voice_service is not None:
+        try:
+            voice_service._tts.set_voice(updated["tts_voice"])
+        except Exception:
+            pass
+
+    # Hot-apply model changes to Groq service
+    if ("primary_model" in patch or "fast_model" in patch) and groq_service is not None:
+        try:
+            groq_service.reload_models(
+                primary_model=updated["primary_model"],
+                fast_model=updated["fast_model"],
+            )
+        except Exception as e:
+            logger.warning("Failed to reload Groq models: %s", e)
+
+    return {"settings": updated}
+
+
+# ── Reminders ──────────────────────────────────────────────────────
+@app.get("/reminders")
+async def list_reminders():
+    """Return all pending reminders sorted by scheduled_at."""
+    if not reminder_service:
+        return []
+    return reminder_service.get_all()
+
+
+@app.post("/reminders")
+async def create_reminder(body: dict):
+    """Create a reminder.  Body: {message: str, when: str}"""
+    if not reminder_service:
+        raise HTTPException(status_code=503, detail="Reminder service not initialized")
+    msg  = (body.get("message") or "").strip()
+    when = (body.get("when") or "").strip()
+    if not msg or not when:
+        raise HTTPException(status_code=400, detail="'message' and 'when' are required")
+    result = reminder_service.add(msg, when)
+    if not result.get("ok"):
+        raise HTTPException(status_code=400, detail=result.get("error", "Could not parse time"))
+    return result["reminder"]
+
+
+@app.delete("/reminders/{reminder_id}")
+async def delete_reminder(reminder_id: str):
+    if not reminder_service:
+        raise HTTPException(status_code=503, detail="Reminder service not initialized")
+    if not reminder_service.delete(reminder_id):
+        raise HTTPException(status_code=404, detail="Reminder not found")
+    return {"ok": True}
+
+
+@app.get("/reminders/check")
+async def check_reminders():
+    """
+    Poll endpoint: returns any reminders that fired since the last call,
+    then clears them from the queue. Call every 20-30 seconds from the frontend.
+    """
+    if not reminder_service:
+        return []
+    return reminder_service.pop_fired()
+
+
+@app.post("/chat", response_model=ChatResponse)
+async def chat(request: ChatRequest, req: Request):
+
+    if not chat_service:
+        raise HTTPException(status_code=503, detail="Chat service not initialized")
+
+    try:
+        device_id, device_name = _get_device_info(req)
+        session_id = chat_service.get_or_create_session(request.session_id, device_id, device_name)
+        response_text = await asyncio.to_thread(
+            chat_service.process_message, session_id, request.message
+        )
+        await asyncio.to_thread(chat_service.save_chat_session, session_id)
+
+        return ChatResponse(response=response_text, session_id=session_id)
+
+    except ValueError as e:
+        logger.warning(f"Invalid session_id: {e}")
+        raise HTTPException(status_code=400, detail=str(e))
+
+    except Exception as e:
+        if _is_rate_limit_error(e):
+            logger.warning(f"Rate limit hit: {e}")
+            raise HTTPException(status_code=429, detail=RATE_LIMIT_MESSAGE)
+
+        logger.error(f"Error processing chat: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail=f"Error processing chat: {str(e)}")
+
+
+@app.post("/chat/realtime", response_model=ChatResponse)
+async def chat_realtime(request: ChatRequest, req: Request):
+
+    if not chat_service:
+        raise HTTPException(status_code=503, detail="Chat service not initialized")
+
+    if not realtime_service:
+        raise HTTPException(status_code=503, detail="Realtime service not initialized")
+
+    try:
+        device_id, device_name = _get_device_info(req)
+        session_id = chat_service.get_or_create_session(request.session_id, device_id, device_name)
+        response_text = await asyncio.to_thread(
+            chat_service.process_realtime_message, session_id, request.message
+        )
+        await asyncio.to_thread(chat_service.save_chat_session, session_id)
+
+        return ChatResponse(response=response_text, session_id=session_id)
+
+    except ValueError as e:
+        logger.warning(f"Invalid session_id: {e}")
+        raise HTTPException(status_code=400, detail=str(e))
+
+    except Exception as e:
+        if _is_rate_limit_error(e):
+            logger.warning(f"Rate limit hit: {e}")
+            raise HTTPException(status_code=429, detail=RATE_LIMIT_MESSAGE)
+
+        logger.error(f"Error processing realtime chat: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail=f"Error processing chat: {str(e)}")
+
+
+def _chat_stream_generator(session_id: str, chunk_iter, is_realtime: bool, tts_enabled: bool = False):
+    """
+    Unified SSE stream generator with optional inline TTS (ported from Learn-and-delete).
+    Yields text chunks immediately, and if tts_enabled, generates TTS audio concurrently
+    via ThreadPoolExecutor and yields base64 audio as soon as each sentence is ready.
+    """
+    yield f"data: {json.dumps({'session_id': session_id, 'chunk': '', 'done': False})}\n\n"
+    if is_realtime:
+        yield f"data: {json.dumps({'type': 'activity', 'step': 'searching', 'message': 'Searching the web…'})}\n\n"
+    buffer = ""
+    held = None
+    is_first = True
+    audio_queue = []
+
+    def _submit(text):
+        audio_queue.append((tts_pool.submit(_generate_tts_sync, text, TTS_VOICE, TTS_RATE), text))
+
+    def _drain_ready():
+        events = []
+        while audio_queue and audio_queue[0][0].done():
+            fut, sent = audio_queue.pop(0)
+            try:
+                audio = fut.result()
+                b64 = base64.b64encode(audio).decode("ascii")
+                events.append(f"data: {json.dumps({'audio': b64, 'sentence': sent})}\n\n")
+            except Exception as exc:
+                logger.warning("[TTS-INLINE] Failed for '%s' %s", sent[:40], exc)
+        return events
+
+    try:
+        for chunk in chunk_iter:
+            if isinstance(chunk, dict) and "_search_results" in chunk:
+                yield f"data: {json.dumps({'type': 'activity', 'step': 'generating', 'message': 'Generating response…'})}\n\n"
+                yield f"data: {json.dumps({'search_results': chunk['_search_results']})}\n\n"
+                continue
+            if not chunk:
+                continue
+            yield f"data: {json.dumps({'chunk': chunk, 'done': False})}\n\n"
+            if not tts_enabled:
+                continue
+            for ev in _drain_ready():
+                yield ev
+            buffer += chunk
+            sentences, buffer = _split_sentences_ld(buffer)
+            sentences = _merge_short(sentences)
+            if held and sentences and len(sentences[0].split()) <= _MERGE_IF_WORDS:
+                held = (held + " " + sentences[0]).strip()
+                sentences = sentences[1:]
+            for i, sent in enumerate(sentences):
+                min_w = _MIN_WORDS_FIRST if is_first else _MIN_WORDS
+                if len(sent.split()) < min_w:
+                    held = (held + " " + sent).strip() if held else sent
+                    continue
+                if held:
+                    sent = (held + " " + sent).strip()
+                    held = None
+                _submit(sent)
+                is_first = False
+        if tts_enabled:
+            remaining = buffer.strip()
+            if held:
+                if remaining and len(remaining.split()) <= _MERGE_IF_WORDS:
+                    _submit((held + " " + remaining).strip())
+                else:
+                    _submit(held)
+                    if remaining:
+                        _submit(remaining)
+            elif remaining:
+                _submit(remaining)
+        for fut, sent in audio_queue:
+            try:
+                audio = fut.result(timeout=15)
+                b64 = base64.b64encode(audio).decode("ascii")
+                yield f"data: {json.dumps({'audio': b64, 'sentence': sent})}\n\n"
+            except Exception as exc:
+                logger.warning("[TTS-INLINE] Failed for '%s' %s", sent[:40], exc)
+    except Exception as e:
+        for fut, _ in audio_queue:
+            fut.cancel()
+        yield f"data: {json.dumps({'chunk': '', 'done': True, 'error': str(e)})}\n\n"
+        return
+    yield f"data: {json.dumps({'session_id': session_id, 'chunk': '', 'done': True})}\n\n"
+
+
+@app.post("/chat/stream")
+async def chat_stream(request: ChatRequest, req: Request):
+    """
+    Stream chat responses via SSE with optional inline TTS.
+    Set tts=true in the request body to receive base64 audio chunks inline.
+    """
+    if not chat_service:
+        raise HTTPException(status_code=503, detail="Chat service not initialized")
+
+    try:
+        device_id, device_name = _get_device_info(req)
+        session_id = chat_service.get_or_create_session(request.session_id, device_id, device_name)
+        chunk_iter = chat_service.process_message_stream(session_id, request.message)
+        return StreamingResponse(
+            _chat_stream_generator(session_id, chunk_iter, is_realtime=False, tts_enabled=request.tts),
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-cache", "Connection": "keep-alive", "X-Accel-Buffering": "no"},
+        )
+    except ValueError as e:
+        logger.warning(f"Invalid session_id: {e}")
+        raise HTTPException(status_code=400, detail=str(e))
+    except Exception as e:
+        if _is_rate_limit_error(e):
+            logger.warning(f"Rate limit hit: {e}")
+            raise HTTPException(status_code=429, detail=RATE_LIMIT_MESSAGE)
+        logger.error(f"Error streaming chat: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail="Processing error. Please try again.")
+
+
+@app.post("/chat/realtime/stream")
+async def chat_realtime_stream(request: ChatRequest, req: Request):
+    """
+    Stream realtime (web-search) chat responses via SSE with optional inline TTS.
+    """
+    if not chat_service or not realtime_service:
+        raise HTTPException(status_code=503, detail="Service not initialized.")
+    try:
+        device_id, device_name = _get_device_info(req)
+        session_id = chat_service.get_or_create_session(request.session_id, device_id, device_name)
+        chunk_iter = chat_service.process_realtime_message_stream(session_id, request.message)
+        return StreamingResponse(
+            _chat_stream_generator(session_id, chunk_iter, is_realtime=True, tts_enabled=request.tts),
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-cache", "Connection": "keep-alive", "X-Accel-Buffering": "no"},
+        )
+    except ValueError as e:
+        logger.warning(f"Invalid session_id: {e}")
+        raise HTTPException(status_code=400, detail=str(e))
+    except Exception as e:
+        if _is_rate_limit_error(e):
+            logger.warning(f"Rate limit hit: {e}")
+            raise HTTPException(status_code=429, detail=RATE_LIMIT_MESSAGE)
+        logger.error(f"Error streaming realtime chat: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail="Processing error. Please try again.")
+
+
+@app.post("/tts")
+async def text_to_speech(request: TTSRequest):
+    """Synthesize text to speech, streaming MP3 audio (no voice service required)."""
+    text = request.text.strip()
+    if not text:
+        raise HTTPException(status_code=400, detail="Text is required.")
+
+    async def generate():
+        try:
+            communicate = edge_tts.Communicate(text=text, voice=TTS_VOICE, rate=TTS_RATE)
+            async for chunk in communicate.stream():
+                if chunk["type"] == "audio":
+                    yield chunk["data"]
+        except Exception as e:
+            logger.exception("[TTS] error: %s", e)
+            raise
+
+    return StreamingResponse(
+        generate(),
+        media_type="audio/mpeg",
+        headers={"Content-Disposition": "inline; filename=tts.mp3", "Cache-Control": "no-cache"},
+    )
+
+
+@app.post("/chat/sessions/claim-legacy")
+async def claim_legacy_sessions(req: Request):
+    """
+    One-time migration: move all root-level chat files (no device folder)
+    into the calling device's subfolder and tag them with that device.
+    Safe to call multiple times — already-moved files are skipped.
+    """
+    device_id, device_name = _get_device_info(req)
+    from app.services.chat_service import DEFAULT_DEVICE_ID
+
+    moved = 0
+    skipped = 0
+    target_dir = CHATS_DATA_DIR / device_id
+    target_dir.mkdir(parents=True, exist_ok=True)
+
+    for fp in list(CHATS_DATA_DIR.glob("chat_*.json")):
+        if not fp.is_file():
+            continue
+        try:
+            with open(fp, "r", encoding="utf-8") as f:
+                data = json.load(f)
+
+            # Already has a device assigned → skip
+            if data.get("device_id") and data.get("device_id") != DEFAULT_DEVICE_ID:
+                skipped += 1
+                continue
+
+            # Tag with this device and move into subfolder
+            data["device_id"]   = device_id
+            data["device_name"] = device_name
+
+            dest = target_dir / fp.name
+            with open(dest, "w", encoding="utf-8") as f:
+                json.dump(data, f, indent=2, ensure_ascii=False)
+
+            fp.unlink()   # remove from root
+            moved += 1
+
+            # Update in-memory meta if session is loaded
+            sid = data.get("session_id", "")
+            if chat_service and sid in chat_service._session_meta:
+                chat_service._session_meta[sid]["device_id"]   = device_id
+                chat_service._session_meta[sid]["device_name"] = device_name
+
+        except Exception as e:
+            logger.warning(f"Could not migrate {fp.name}: {e}")
+            skipped += 1
+
+    return {"moved": moved, "skipped": skipped, "device_id": device_id, "device_name": device_name}
+
+
+@app.get("/chat/sessions")
+async def list_chat_sessions(device_id: Optional[str] = None):
+    """
+    Return all saved sessions across all devices, newest first.
+    Pass ?device_id=xxx to filter to a single device.
+    """
+    if not chat_service:
+        return []
+    sessions = ChatService.list_all_sessions_from_disk()
+    if device_id:
+        sessions = [s for s in sessions if s.get("device_id") == device_id]
+    return sessions
+
+
+@app.get("/chat/export/{session_id}")
+async def export_chat_session(session_id: str, fmt: str = "markdown"):
+    """Export a chat session as Markdown or plain text."""
+    if not chat_service:
+        raise HTTPException(status_code=503, detail="Chat service not initialized")
+
+    # Try in-memory first, then fall back to disk
+    messages = chat_service.get_chat_history(session_id)
+    if not messages:
+        filepath = CHATS_DATA_DIR / f"chat_{session_id}.json"
+        if filepath.exists():
+            try:
+                with open(filepath, "r", encoding="utf-8") as f:
+                    data = json.load(f)
+                from app.models import ChatMessage
+                messages = [ChatMessage(**m) for m in data.get("messages", [])]
+            except Exception:
+                messages = []
+
+    if not messages:
+        raise HTTPException(status_code=404, detail="Session not found")
+
+    lines = [f"# Jarvis Conversation — {session_id}\n"]
+    for msg in messages:
+        role_label = "**You**" if msg.role == "user" else "**Jarvis**"
+        lines.append(f"{role_label}: {msg.content}\n")
+
+    return {"session_id": session_id, "format": "markdown", "content": "\n".join(lines)}
+
+
+@app.get("/chat/history/{session_id}")
+async def get_chat_history(session_id: str):
+
+    if not chat_service:
+        raise HTTPException(status_code=503, detail="Chat service not initialized")
+
+    try:
+        messages = chat_service.get_chat_history(session_id)
+        return {
+            "session_id": session_id,
+            "messages": [{"role": msg.role, "content": msg.content} for msg in messages]
+        }
+
+    except Exception as e:
+        logger.error(f"Error retrieving history: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail=f"Error retrieving history: {str(e)}")
+
+
+@app.post("/automation/run", response_model=AutomationResponse)
+async def automation_run(request: AutomationRequest):
+    if not automation_service:
+        raise HTTPException(status_code=503, detail="Automation service not initialized")
+
+    try:
+        result = automation_service.run_powershell(
+            command=request.command,
+            approved=request.approved,
+            timeout_seconds=request.timeout_seconds,
+        )
+
+        notified_channels = []
+        if request.notify_on_complete and notification_service:
+            notification_result = notification_service.send(
+                title="Jarvis automation complete",
+                message=f"Status: {result.get('status')} | Command: {request.command[:140]}",
+            )
+            notified_channels = notification_result.get("channels", [])
+
+        return AutomationResponse(
+            status=result.get("status", "error"),
+            reason=result.get("reason", ""),
+            output=result.get("output", ""),
+            error=result.get("error", ""),
+            return_code=result.get("return_code"),
+            notified_channels=notified_channels,
+        )
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except Exception as e:
+        logger.error("Automation execution failed: %s", e, exc_info=True)
+        raise HTTPException(status_code=500, detail=f"Automation failed: {str(e)}")
+
+
+@app.post("/notify/test", response_model=NotificationResponse)
+async def notify_test(request: NotificationRequest):
+    if not notification_service:
+        raise HTTPException(status_code=503, detail="Notification service not initialized")
+
+    try:
+        result = notification_service.send(title=request.title, message=request.message)
+        return NotificationResponse(**result)
+    except Exception as e:
+        logger.error("Notification failed: %s", e, exc_info=True)
+        raise HTTPException(status_code=500, detail=f"Notification failed: {str(e)}")
+
+
+@app.post("/agent/execute", response_model=AgentResponse)
+async def agent_execute(request: AgentRequest):
+    if not agent_service:
+        raise HTTPException(status_code=503, detail="Agent service not initialized")
+    if not chat_service:
+        raise HTTPException(status_code=503, detail="Chat service not initialized")
+
+    try:
+        session_id = chat_service.get_or_create_session(request.session_id)
+        result = agent_service.execute(
+            session_id=session_id,
+            user_request=request.message,
+            approved=request.approved,
+            notify_on_complete=request.notify_on_complete,
+            timeout_seconds=request.timeout_seconds,
+        )
+        return AgentResponse(**result)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except Exception as e:
+        logger.error("Agent execution failed: %s", e, exc_info=True)
+        raise HTTPException(status_code=500, detail=f"Agent execution failed: {str(e)}")
+
+
+def _truncate_for_voice(text: str, max_chars: int = 200) -> str:
+    """Truncate long responses for fast voice playback."""
+    text = text.strip()
+    if len(text) <= max_chars:
+        return text
+    parts = _SENTENCE_END_RE.split(text)
+    out: List[str] = []
+    total = 0
+    for p in parts:
+        p = p.strip()
+        if not p:
+            continue
+        if total + len(p) > max_chars and out:
+            break
+        out.append(p)
+        total += len(p)
+    result = " ".join(out).strip()
+    if len(result) > max_chars:
+        result = result[:max_chars].rsplit(" ", 1)[0] if " " in result[:max_chars] else result[:max_chars]
+    return result or text[:max_chars]
+
+
+def _voice_fast_stream_generator(session_id: str, user_request: str):
+    """
+    Hardware voice mode path (microphone → STT → this → TTS → speaker).
+    Used ONLY by the /voice/ws WebSocket endpoint for hands-free operation.
+    Intentionally bypasses the full LangGraph agent for sub-second latency.
+
+    DO NOT call this from the /agent/stream HTTP endpoint — that path must
+    always use the full agent so that automation, tools, and research work.
+    """
+    async def _generate():
+        try:
+            effective_request = "[VOICE: Reply in 1 short sentence.]\n\n" + user_request
+            chunk_queue: Queue = Queue()
+            done = threading.Event()
+
+            def run_stream():
+                try:
+                    for c in chat_service.process_message_stream(
+                        session_id, effective_request, voice_fast=True
+                    ):
+                        chunk_queue.put(("chunk", c))
+                except Exception as e:
+                    chunk_queue.put(("error", str(e)))
+                finally:
+                    done.set()
+
+            threading.Thread(target=run_stream, daemon=True).start()
+            yield f"data: {json.dumps({'type': 'metadata', 'mode': 'respond_only', 'session_id': session_id})}\n\n"
+
+            buffer = ""
+            while not done.is_set() or not chunk_queue.empty():
+                try:
+                    kind, payload = chunk_queue.get(timeout=0.02)
+                except Exception:
+                    await asyncio.sleep(0.005)
+                    continue
+                if kind == "error":
+                    yield f"data: {json.dumps({'type': 'error', 'error': payload})}\n\n"
+                    return
+                if kind == "chunk":
+                    buffer += payload
+                    escaped = payload.replace("\n", "\\n").replace("\r", "\\r")
+                    yield f"data: {json.dumps({'type': 'chunk', 'chunk': escaped})}\n\n"
+                    # Sentence boundary: fire TTS immediately
+                    if any(buffer.rstrip().endswith(c) for c in ".!?"):
+                        sentence = buffer.strip()
+                        buffer = ""
+                        if sentence and voice_service:
+                            try:
+                                mp3 = await asyncio.wait_for(
+                                    voice_service.get_tts_audio(sentence), timeout=8.0
+                                )
+                                if mp3:
+                                    b64 = base64.b64encode(mp3).decode("ascii")
+                                    yield f"data: {json.dumps({'type': 'audio', 'audio': b64})}\n\n"
+                            except Exception as tts_err:
+                                logger.warning("Voice TTS failed: %s", tts_err)
+
+            # Remaining buffer
+            if buffer.strip() and voice_service:
+                try:
+                    mp3 = await asyncio.wait_for(
+                        voice_service.get_tts_audio(buffer.strip()), timeout=8.0
+                    )
+                    if mp3:
+                        b64 = base64.b64encode(mp3).decode("ascii")
+                        yield f"data: {json.dumps({'type': 'audio', 'audio': b64})}\n\n"
+                except Exception as tts_err:
+                    logger.warning("Voice TTS tail failed: %s", tts_err)
+
+            chat_service.save_chat_session(session_id)
+            yield f"data: {json.dumps({'type': 'done', 'done': True, 'session_id': session_id})}\n\n"
+
+        except Exception as e:
+            logger.error("Voice fast stream failed: %s", e, exc_info=True)
+            yield f"data: {json.dumps({'type': 'error', 'error': str(e)})}\n\n"
+
+    return _generate
+
+
+_MOBILE_DEVICE_KEYWORDS = ("phone", "iphone", "android phone", "tablet", "ipad", "tv", "android tablet")
+
+def _is_mobile_device(device_name: str) -> bool:
+    return any(kw in device_name.lower() for kw in _MOBILE_DEVICE_KEYWORDS)
+
+# Keywords that signal the user explicitly wants something done on the PC/server side
+_PC_TARGET_PHRASES = (
+    "on my pc", "on my desktop", "on my computer", "on the pc", "on the desktop",
+    "on my laptop", "on the laptop", "on my windows", "in notepad", "save to desktop",
+    "open notepad", "open file explorer", "run on pc", "run on my pc",
+    "do it on my pc", "do this on my pc", "execute on pc",
+)
+
+def _is_pc_targeted(text: str) -> bool:
+    t = text.lower()
+    return any(phrase in t for phrase in _PC_TARGET_PHRASES)
+
+import re as _re
+_CLIENT_OPEN_RE = _re.compile(r'\[CLIENT_OPEN:(https?://[^\]]+)\]', _re.IGNORECASE)
+
+def _extract_client_actions(text: str) -> tuple[str, list[str]]:
+    """Strip [CLIENT_OPEN:url] markers from text, return (clean_text, [urls])."""
+    urls = _CLIENT_OPEN_RE.findall(text)
+    clean = _CLIENT_OPEN_RE.sub('', text).strip()
+    return clean, urls
+
+
+def _agent_stream_generator(
+    session_id: str,
+    user_request: str,
+    approved: bool = True,
+    timeout_seconds: int = 180,
+    tts: bool = False,
+    device_name: str = "",
+    pc_override_token: str = "",
+):
+    """Async generator for agent SSE stream. Used by both /agent/stream and /agent/stream-with-image."""
+    is_mobile = _is_mobile_device(device_name)
+
+    # Check if incoming PC override token is valid
+    pc_override_valid = (
+        not _PC_CMD_LOCKED
+        or (bool(pc_override_token) and pc_override_token == _PC_CMD_TOKEN)
+    )
+
+    # Gate: mobile user asking for PC/desktop task without a valid code
+    if is_mobile and _is_pc_targeted(user_request) and not pc_override_valid:
+        async def _gate():
+            yield f"data: {json.dumps({'type': 'client_action', 'action': 'pc_auth_required', 'original_request': user_request})}\n\n"
+            yield f"data: {json.dumps({'type': 'done', 'done': True, 'session_id': session_id})}\n\n"
+        return _gate
+
+    # Build the effective request with device context
+    effective_request = user_request
+    if is_mobile and device_name and not pc_override_valid:
+        # Normal mobile: restrict to browser-openable actions
+        effective_request = (
+            f"[DEVICE: {device_name} — mobile browser. "
+            f"For opening websites/URLs/YouTube/apps, use [CLIENT_OPEN:url] "
+            f"in your response instead of PowerShell Start-Process.]\n\n{user_request}"
+        )
+    # If pc_override_valid on mobile: treat as desktop — no device prefix injected
+
+    async def _generate():
+        try:
+            # ── Cost control gate ──────────────────────────────────────────
+            tracker = UsageTracker.get()
+            if tracker.is_over_limit():
+                yield f"data: {json.dumps({'type': 'chunk', 'chunk': 'You have reached your daily/monthly spending limit. Adjust your limits in Settings or wait for the next period.'})}\n\n"
+                yield f"data: {json.dumps({'type': 'done', 'done': True, 'session_id': session_id})}\n\n"
+                return
+
+            # ── Chain-of-Thought reasoning (emit thinking steps before agent) ──
+            reasoning_context = ""
+            if reasoning_engine and reasoning_engine.needs_reasoning(user_request):
+                yield f"data: {json.dumps({'type': 'activity', 'step': 'thinking', 'message': 'Thinking through this step by step...'})}\n\n"
+                steps = await asyncio.to_thread(
+                    reasoning_engine.generate_thinking_steps,
+                    user_request,
+                    chat_service._build_soul_context() if chat_service else "",
+                )
+                for step in steps:
+                    yield f"data: {json.dumps({'type': 'thinking', 'title': step['title'], 'content': step['content'], 'confidence': step.get('confidence', 'medium')})}\n\n"
+                    await asyncio.sleep(0.05)
+                if steps:
+                    reasoning_context = reasoning_engine.build_reasoning_context(steps)
+
+            # If reasoning was done, prepend it so the agent uses it
+            agent_request = effective_request
+            if reasoning_context:
+                agent_request = f"{effective_request}\n\n{reasoning_context}"
+
+            activity_queue: Queue = Queue()
+            result_holder: List[dict] = []
+
+            def run_agent():
+                result_holder.append(
+                    agent_service.execute(
+                        session_id=session_id,
+                        user_request=agent_request,
+                        approved=approved,
+                        notify_on_complete=False,
+                        timeout_seconds=timeout_seconds,
+                        activity_queue=activity_queue,
+                    )
+                )
+
+            thread = threading.Thread(target=run_agent)
+            thread.start()
+
+            while thread.is_alive() or not activity_queue.empty():
+                try:
+                    item = activity_queue.get_nowait()
+                    yield f"data: {json.dumps(item)}\n\n"
+                except Empty:
+                    pass
+                if thread.is_alive():
+                    await asyncio.sleep(0.03)
+
+            result = result_holder[0] if result_holder else {}
+            mode = result.get("mode", "respond_only")
+            response_text = result.get("response", "")
+
+            # ── Client-side actions (mobile URL opens) ─────────────────────
+            response_text, client_urls = _extract_client_actions(response_text)
+            for url in client_urls:
+                yield f"data: {json.dumps({'type': 'client_action', 'action': 'open_url', 'url': url})}\n\n"
+
+            yield f"data: {json.dumps({'type': 'metadata', 'mode': mode, 'session_id': session_id})}\n\n"
+
+            if response_text:
+                tts_active = tts and voice_service is not None
+                if tts_active:
+                    # Stream the FULL response text visually (no truncation).
+                    # For audio, synthesize the first few sentences only (long TTS is unwanted).
+                    tts_sentences = _split_sentences(response_text)
+                    if not tts_sentences:
+                        tts_sentences = [response_text]
+                    # Cap TTS sentences based on user settings.
+                    _cap = SettingsService.get().get_value("tts_sentences_cap", 3)
+                    tts_sentences_for_audio = tts_sentences[:_cap]
+
+                    # Kick off TTS generation concurrently for audio sentences.
+                    tts_tasks = [
+                        asyncio.create_task(voice_service.get_tts_audio(s))
+                        for s in tts_sentences_for_audio
+                    ]
+
+                    # Stream full response text in character chunks (preserves formatting).
+                    CHUNK_SIZE = 30
+                    for i in range(0, len(response_text), CHUNK_SIZE):
+                        chunk = response_text[i:i + CHUNK_SIZE]
+                        yield f"data: {json.dumps({'type': 'chunk', 'chunk': chunk})}\n\n"
+                        await asyncio.sleep(0.005)
+
+                    # After text is streamed, emit audio for each TTS sentence.
+                    for sent_idx, _ in enumerate(tts_sentences_for_audio):
+                        try:
+                            mp3 = await asyncio.wait_for(tts_tasks[sent_idx], timeout=15.0)
+                            if mp3:
+                                audio_b64 = base64.b64encode(mp3).decode("ascii")
+                                yield f"data: {json.dumps({'type': 'audio', 'audio': audio_b64})}\n\n"
+                        except Exception as tts_err:
+                            logger.warning("Inline TTS sentence %d failed: %s", sent_idx, tts_err)
+                else:
+                    # Stream response in character chunks to preserve newlines and formatting.
+                    CHUNK_SIZE = 30
+                    for i in range(0, len(response_text), CHUNK_SIZE):
+                        chunk = response_text[i:i + CHUNK_SIZE]
+                        yield f"data: {json.dumps({'type': 'chunk', 'chunk': chunk})}\n\n"
+                        await asyncio.sleep(0.008)
+            elif not response_text:
+                yield f"data: {json.dumps({'type': 'result', 'result': result})}\n\n"
+
+            yield f"data: {json.dumps({'type': 'done', 'done': True, 'session_id': session_id})}\n\n"
+
+            # Record episode to long-term memory (background, non-blocking)
+            if long_term_memory and response_text:
+                try:
+                    messages = chat_service.get_chat_history(session_id)
+                    if messages and len(messages) >= 2:
+                        asyncio.get_event_loop().run_in_executor(
+                            None,
+                            long_term_memory.record_episode,
+                            session_id, messages,
+                            "neutral", device_name or "",
+                        )
+                except Exception:
+                    pass
+
+        except ValueError as e:
+            yield f"data: {json.dumps({'type': 'error', 'error': str(e)})}\n\n"
+        except Exception as e:
+            if _is_rate_limit_error(e):
+                yield f"data: {json.dumps({'type': 'error', 'error': RATE_LIMIT_MESSAGE})}\n\n"
+            else:
+                logger.error("Agent streaming failed: %s", e, exc_info=True)
+                yield f"data: {json.dumps({'type': 'error', 'error': f'Agent execution failed: {str(e)}'})}\n\n"
+
+    return _generate
+
+
+@app.get("/screen/status")
+async def screen_status():
+    """Check if screen service is available."""
+    return {
+        "available": screen_service is not None,
+        "screenshot_path": str(screen_service.get_default_screenshot_path()) if screen_service else None,
+    }
+
+
+@app.get("/screen/self-test")
+async def screen_self_test():
+    """Run a lightweight operational self-test for screen awareness."""
+    if not screen_service:
+        raise HTTPException(status_code=503, detail="Screen service not initialized")
+    screenshot = screen_service.take_screenshot()
+    active = screen_service.get_active_window()
+    return {
+        "screen_service_ready": True,
+        "screenshot_ok": screenshot.get("status") == "ok",
+        "screenshot": screenshot,
+        "active_window_ok": active.get("status") == "ok",
+        "active_window": active,
+    }
+
+
+@app.post("/screen/analyze")
+async def screen_analyze(req: Request, payload: Optional[ScreenAnalyzeRequest] = None):
+    """
+    Quick screen analysis: capture screenshot and describe it.
+    Returns JSON with description and active window info.
+    """
+    if not screen_service:
+        raise HTTPException(status_code=503, detail="Screen service not initialized")
+    if not vision_service:
+        raise HTTPException(status_code=503, detail="Vision service not initialized")
+
+    payload = payload or ScreenAnalyzeRequest()
+
+    # Capture screenshot
+    screenshot_result = screen_service.take_screenshot()
+    if screenshot_result.get("status") != "ok":
+        raise HTTPException(status_code=500, detail=f"Screenshot failed: {screenshot_result.get('error')}")
+
+    # Get active window
+    window_result = screen_service.get_active_window()
+
+    # Analyze with vision
+    screenshot_path = screenshot_result.get("path")
+    process_name = window_result.get("process_name", "Unknown")
+    window_title = window_result.get("title", "")
+
+    detail_level = (payload.detail_level or "detailed").strip().lower()
+    if detail_level not in {"brief", "detailed"}:
+        detail_level = "detailed"
+
+    default_prompt = (
+        "Summarize what is visible on this screen in 3-5 concise bullet points."
+        if detail_level == "brief"
+        else "Describe what you see on this screen in detail. Include visible text, UI state, open windows, and likely user task."
+    )
+    base_prompt = (payload.prompt or default_prompt).strip()
+
+    prompt_parts = [base_prompt]
+    if payload.include_window_context:
+        prompt_parts.append(
+            f"Active window context: process='{process_name}', title='{window_title or '(none)'}'. "
+            "Use this as context, but ground conclusions in visible evidence."
+        )
+    prompt_parts.append(
+        "Format your answer as:\n"
+        "1) Summary\n"
+        "2) Key visible text\n"
+        "3) Open apps/windows\n"
+        "4) Suggested next actions"
+    )
+
+    description = vision_service.describe_image_file(
+        screenshot_path,
+        prompt="\n\n".join(prompt_parts),
+    )
+
+    telegram_sent = False
+    if payload.send_to_telegram:
+        try:
+            tg = TelegramService()
+            caption = payload.telegram_caption or f"Screen capture | {process_name}" + (f" | {window_title[:80]}" if window_title else "")
+            telegram_sent = tg.send_photo(screenshot_path, caption=caption)
+        except Exception as e:
+            logger.warning("Could not send screenshot to Telegram: %s", e)
+
+    return {
+        "screenshot_path": screenshot_path,
+        "screenshot_meta": {
+            "captured_at": screenshot_result.get("captured_at"),
+            "width": screenshot_result.get("width"),
+            "height": screenshot_result.get("height"),
+            "left": screenshot_result.get("left"),
+            "top": screenshot_result.get("top"),
+            "display_count": screenshot_result.get("display_count"),
+        },
+        "active_window": {
+            "process": process_name,
+            "title": window_title,
+        },
+        "description": description,
+        "detail_level": detail_level,
+        "telegram_sent": telegram_sent,
+    }
+
+
+@app.get("/telegram/status")
+async def telegram_status():
+    """Operational Telegram diagnostics."""
+    try:
+        svc = TelegramService()
+        return svc.check_status()
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Telegram status check failed: {e}")
+
+
+@app.get("/health/checklist")
+async def health_checklist():
+    """
+    Practical readiness checklist for key subsystems requested by user.
+    """
+    checks = {
+        "telegram_fully_functional": {"ok": False, "detail": ""},
+        "screen_awareness_working": {"ok": False, "detail": ""},
+        "document_querying_stable": {"ok": False, "detail": ""},
+        "ui_polished": {"ok": False, "detail": ""},
+        "cost_system_stable_under_stress": {"ok": False, "detail": ""},
+        "soul_layer_tuned": {"ok": False, "detail": ""},
+    }
+
+    # Telegram
+    try:
+        tg = TelegramService().check_status()
+        ok = bool(tg.get("configured") and tg.get("bot_reachable"))
+        checks["telegram_fully_functional"] = {"ok": ok, "detail": tg}
+    except Exception as e:
+        checks["telegram_fully_functional"] = {"ok": False, "detail": str(e)}
+
+    # Screen awareness
+    try:
+        if screen_service:
+            sc = screen_service.take_screenshot()
+            aw = screen_service.get_active_window()
+            ok = sc.get("status") == "ok" and aw.get("status") == "ok"
+            checks["screen_awareness_working"] = {"ok": ok, "detail": {"screenshot": sc, "active_window": aw}}
+        else:
+            checks["screen_awareness_working"] = {"ok": False, "detail": "screen service not initialized"}
+    except Exception as e:
+        checks["screen_awareness_working"] = {"ok": False, "detail": str(e)}
+
+    # Document querying
+    try:
+        if ingestion_service:
+            _ = ingestion_service.query("sanity check", k=1)
+            checks["document_querying_stable"] = {"ok": True, "detail": "query call completed"}
+        else:
+            checks["document_querying_stable"] = {"ok": False, "detail": "ingestion service not initialized"}
+    except Exception as e:
+        checks["document_querying_stable"] = {"ok": False, "detail": str(e)}
+
+    # UI quality proxy (build artifacts + serving path)
+    try:
+        ui_ok = _FRONTEND_DIR.exists() and (_FRONTEND_DIR / "index.html").exists()
+        checks["ui_polished"] = {
+            "ok": bool(ui_ok),
+            "detail": {
+                "frontend_dir": str(_FRONTEND_DIR),
+                "index_exists": bool((_FRONTEND_DIR / "index.html").exists()) if _FRONTEND_DIR.exists() else False,
+                "note": "Visual polish still requires manual browser QA.",
+            },
+        }
+    except Exception as e:
+        checks["ui_polished"] = {"ok": False, "detail": str(e)}
+
+    # Cost tracker stress proxy
+    try:
+        tracker = UsageTracker.get()
+        for _ in range(200):
+            tracker.record(model="llama-3.1-8b-instant", prompt_tokens=5, completion_tokens=7)
+        cost_status = tracker.get_cost_status()
+        checks["cost_system_stable_under_stress"] = {"ok": True, "detail": cost_status}
+    except Exception as e:
+        checks["cost_system_stable_under_stress"] = {"ok": False, "detail": str(e)}
+
+    # Soul mood spike guard proxy
+    try:
+        if memory_service:
+            before = memory_service.get_mood_intensity()
+            memory_service.update_mood("Thanks, appreciate it.")
+            after = memory_service.get_mood_intensity()
+            delta = abs(after - before)
+            checks["soul_layer_tuned"] = {
+                "ok": delta <= 0.2,
+                "detail": {"before": before, "after": after, "delta": round(delta, 3)},
+            }
+        else:
+            checks["soul_layer_tuned"] = {"ok": False, "detail": "memory service not initialized"}
+    except Exception as e:
+        checks["soul_layer_tuned"] = {"ok": False, "detail": str(e)}
+
+    all_ok = all(v.get("ok") for v in checks.values())
+    return {"ok": all_ok, "checks": checks}
+
+
+@app.post("/agent/stream")
+async def agent_stream(request: AgentRequest, req: Request):
+    """
+    Stream agent responses using Server-Sent Events (SSE).
+    For chat/research modes, streams the response token by token.
+    """
+    if not agent_service:
+        raise HTTPException(status_code=503, detail="Agent service not initialized")
+    if not chat_service:
+        raise HTTPException(status_code=503, detail="Chat service not initialized")
+
+    device_id, device_name = _get_device_info(req)
+    pc_override_token = req.headers.get("X-PC-Override", "").strip()
+    session_id = chat_service.get_or_create_session(request.session_id, device_id, device_name)
+    gen = _agent_stream_generator(
+        session_id=session_id,
+        user_request=request.message,
+        approved=request.approved,
+        timeout_seconds=request.timeout_seconds,
+        tts=request.tts,
+        device_name=device_name,
+        pc_override_token=pc_override_token,
+    )
+    return StreamingResponse(
+        gen(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
+    )
+
+
+@app.post("/agent/stream-with-image")
+async def agent_stream_with_image(
+    message: str = Form(""),
+    session_id: Optional[str] = Form(None),
+    image: UploadFile = File(...),
+):
+    """
+    Stream agent response with an attached image. Vision describes the image, then the agent responds.
+    Multipart form: message (text), session_id (optional), image (file, required).
+    """
+    if not agent_service:
+        raise HTTPException(status_code=503, detail="Agent service not initialized")
+    if not chat_service:
+        raise HTTPException(status_code=503, detail="Chat service not initialized")
+    if not vision_service:
+        raise HTTPException(status_code=503, detail="Vision service not initialized")
+
+    if not image.content_type or not image.content_type.startswith("image/"):
+        raise HTTPException(status_code=400, detail="File must be an image (e.g. image/jpeg, image/png)")
+
+    contents = await image.read()
+    if len(contents) > 4 * 1024 * 1024:
+        raise HTTPException(status_code=400, detail="Image too large (max 4MB)")
+    b64 = base64.b64encode(contents).decode("ascii")
+    mime = image.content_type or "image/jpeg"
+    prompt = (message or "").strip() or "What is in this image? Describe it concisely."
+    desc = vision_service.describe_image(prompt, b64, mime)
+    user_request = f"[User attached an image. Image content: {desc}]\n\nUser: {message.strip() or 'What do you see?'}"
+    _img_did, _img_dname = _get_device_info(request)
+    sid = chat_service.get_or_create_session(session_id or "default", _img_did, _img_dname)
+    gen = _agent_stream_generator(session_id=sid, user_request=user_request, approved=True, timeout_seconds=180, device_name=_img_dname)
+    return StreamingResponse(
+        gen(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
+    )
+
+
+@app.post("/vision/describe", tags=["Vision"])
+async def vision_describe(
+    file: UploadFile = File(...),
+    prompt: str = Form("What is in this image? Describe it concisely."),
+):
+    """
+    Upload an image and get a description (or answer a question). Uses Groq vision first, Ollama as fallback.
+    """
+    if not vision_service:
+        raise HTTPException(status_code=503, detail="Vision service not initialized")
+    if not file.content_type or not file.content_type.startswith("image/"):
+        raise HTTPException(status_code=400, detail="File must be an image (e.g. image/jpeg, image/png)")
+    try:
+        contents = await file.read()
+        if len(contents) > 4 * 1024 * 1024:  # 4MB base64 limit for Groq
+            raise HTTPException(status_code=400, detail="Image too large (max 4MB)")
+        b64 = base64.b64encode(contents).decode("ascii")
+        mime = file.content_type or "image/jpeg"
+        result = vision_service.describe_image(prompt, b64, mime)
+        return {"description": result, "prompt": prompt}
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.exception("Vision describe failed")
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.post("/ingest", tags=["Documents"])
+async def ingest_document(file: UploadFile = File(...), notify_telegram: bool = True):
+    """
+    Ingest a PDF, DOCX, CSV, or image file: extract text, tables, add to vector store.
+    Returns immediately, processes in background.
+    """
+    if not ingestion_service:
+        raise HTTPException(status_code=503, detail="Document ingestion service not initialized")
+    fn = file.filename or "document"
+    suffix = (fn and fn.rsplit(".", 1)[-1].lower()) or ""
+    if suffix not in ("pdf", "docx", "doc", "csv", "png", "jpg", "jpeg"):
+        raise HTTPException(status_code=400, detail="Only PDF, DOCX, CSV, PNG, JPG are supported")
+    
+    import uuid
+    job_id = str(uuid.uuid4())
+    
+    content = await file.read()
+    if len(content) > 20 * 1024 * 1024:
+        raise HTTPException(status_code=400, detail="File too large (max 20MB)")
+    
+    # Return immediately - process in background
+    def run_ingestion():
+        try:
+            result = ingestion_service.ingest_bytes(fn, content)
+            
+            if result.get("ok"):
+                chunks = result.get("chunks_added", 0)
+                tables = result.get("tables_extracted", 0)
+                
+                message = f"📄 *Document Ingested*\n\n"
+                message += f"*{fn}*\n"
+                message += f"• {chunks} chunks indexed\n"
+                message += f"• {tables} tables extracted\n\n"
+                message += f"_You can now ask questions about this document in /chat_"
+                
+                try:
+                    from app.services.telegram_service import TelegramService
+                    tg = TelegramService()
+                    tg.send_message(message)
+                except Exception as e:
+                    logger.warning(f"Could not send Telegram notification: {e}")
+            else:
+                error = result.get("error", "Unknown error")
+                try:
+                    from app.services.telegram_service import TelegramService
+                    tg = TelegramService()
+                    tg.send_message(f"❌ *Document Ingestion Failed*\n\n{fn}\n\n{error}")
+                except:
+                    pass
+        except Exception as e:
+            logger.error(f"Background ingestion failed: {e}")
+    
+    import threading
+    threading.Thread(target=run_ingestion, daemon=True).start()
+    
+    return {
+        "status": "processing",
+        "job_id": job_id,
+        "message": f"Okay, I'm ingesting '{fn}'. I'll notify you via Telegram when ready, then we can discuss the document.",
+        "filename": fn
+    }
+
+
+@app.get("/documents", tags=["Documents"])
+async def list_documents():
+    """List all ingested documents with metadata."""
+    if not ingestion_service:
+        raise HTTPException(status_code=503, detail="Document ingestion service not initialized")
+    return {"documents": ingestion_service.list_documents()}
+
+
+@app.get("/documents/{slug}", tags=["Documents"])
+async def get_document(slug: str):
+    """Get document metadata."""
+    if not ingestion_service:
+        raise HTTPException(status_code=503, detail="Document ingestion service not initialized")
+    doc = ingestion_service.get_document(slug)
+    if not doc:
+        raise HTTPException(status_code=404, detail="Document not found")
+    return doc
+
+
+@app.delete("/documents/{slug}", tags=["Documents"])
+async def delete_document(slug: str):
+    """Delete a document and its chunks."""
+    if not ingestion_service:
+        raise HTTPException(status_code=503, detail="Document ingestion service not initialized")
+    if not ingestion_service.delete_document(slug):
+        raise HTTPException(status_code=404, detail="Document not found")
+    return {"status": "ok", "deleted": slug}
+
+
+@app.get("/documents/extract/{slug}", tags=["Documents"])
+async def extract_document(slug: str):
+    """Extract full structured content from a document (text + tables)."""
+    if not ingestion_service:
+        raise HTTPException(status_code=503, detail="Document ingestion service not initialized")
+    
+    doc = ingestion_service.get_document(slug)
+    if not doc:
+        raise HTTPException(status_code=404, detail="Document not found")
+    
+    path = doc.get("path", "")
+    if not path:
+        raise HTTPException(status_code=404, detail="Document file not found")
+    
+    result = ingestion_service.extract_structured(path)
+    if not result.get("ok"):
+        raise HTTPException(status_code=400, detail=result.get("error", "Extraction failed"))
+    
+    return result
+
+
+@app.post("/documents/query", tags=["Documents"])
+async def query_documents(body: dict):
+    """
+    Query documents. 
+    Body: {"query": "search text", "document_slug": "optional", "k": 5}
+    """
+    if not ingestion_service:
+        raise HTTPException(status_code=503, detail="Document ingestion service not initialized")
+    
+    query_text = body.get("query", "").strip()
+    if not query_text:
+        raise HTTPException(status_code=400, detail="query is required")
+    
+    document_slug = body.get("document_slug")
+    k = min(body.get("k", 5), 20)
+    
+    results = ingestion_service.query(query_text, document_slug, k)
+    return {"query": query_text, "results": results, "count": len(results)}
+
+
+@app.post("/documents/summarize/{slug}", tags=["Documents"])
+async def summarize_document(slug: str, notify_telegram: bool = True):
+    """
+    Summarize a document. 
+    - Returns immediately with acknowledgment
+    - Runs in background
+    - Sends result via Telegram if available
+    - Stores result for later retrieval
+    """
+    if not ingestion_service:
+        raise HTTPException(status_code=503, detail="Document ingestion service not initialized")
+    
+    doc = ingestion_service.get_document(slug)
+    if not doc:
+        raise HTTPException(status_code=404, detail="Document not found")
+    
+    # Return immediately with job ID
+    import uuid
+    job_id = str(uuid.uuid4())
+    
+    # Start background task
+    def run_summarization():
+        try:
+            if not groq_service:
+                logger.warning("Groq service not available for summarization")
+                return
+            
+            result = ingestion_service.summarize_document(slug, groq_service)
+            
+            if result.get("ok"):
+                summary = result.get("summary", "No summary generated")
+                doc_name = doc.get("display_name", slug)
+                
+                # Format Telegram message
+                message = f"📄 *Document Summary*\n\n"
+                message += f"*{doc_name}*\n\n"
+                message += f"{summary[:4000]}\n\n"
+                message += f"_Use /chat to discuss this document_"
+                
+                # Try to send via Telegram
+                try:
+                    from app.services.telegram_service import TelegramService
+                    tg = TelegramService()
+                    tg.send_message(message)
+                except Exception as e:
+                    logger.warning(f"Could not send Telegram notification: {e}")
+                
+                # Store result for later retrieval
+                result_store = INGESTED_DOCS_DIR / "_summaries.json"
+                try:
+                    import json
+                    summaries = {}
+                    if result_store.exists():
+                        with open(result_store, "r") as f:
+                            summaries = json.load(f)
+                    summaries[job_id] = {
+                        "slug": slug,
+                        "document_name": doc_name,
+                        "summary": summary,
+                        "completed_at": str(Path(__file__).stat().st_ctime)
+                    }
+                    with open(result_store, "w") as f:
+                        json.dump(summaries, f, indent=2)
+                except Exception as e:
+                    logger.warning(f"Could not store summary: {e}")
+            else:
+                logger.warning(f"Summarization failed: {result.get('error')}")
+        except Exception as e:
+            logger.error(f"Background summarization failed: {e}")
+    
+    # Run in background thread
+    import threading
+    threading.Thread(target=run_summarization, daemon=True).start()
+    
+    return {
+        "status": "started",
+        "job_id": job_id,
+        "message": f"Okay, I'm summarizing '{doc.get('display_name', slug)}'. I'll send the report via Telegram when ready, or you can check back here.",
+        "document": doc.get("display_name", slug)
+    }
+
+
+@app.get("/documents/summarize/{slug}/status", tags=["Documents"])
+async def summarize_status(slug: str):
+    """Check summarization status and get result if ready."""
+    result_store = INGESTED_DOCS_DIR / "_summaries.json"
+    if not result_store.exists():
+        return {"status": "not_found"}
+    
+    import json
+    try:
+        with open(result_store, "r") as f:
+            summaries = json.load(f)
+        
+        # Find latest summary for this slug
+        for job_id, data in sorted(summaries.items(), reverse=True):
+            if data.get("slug") == slug:
+                return {
+                    "status": "ready",
+                    "job_id": job_id,
+                    "summary": data.get("summary", ""),
+                    "document_name": data.get("document_name", "")
+                }
+    except Exception:
+        pass
+    
+    return {"status": "processing"}
+
+
+from config import INGESTED_DOCS_DIR
+
+
+@app.get("/agent/skills", response_model=list[SkillItem])
+async def agent_skills():
+    if not skill_service:
+        raise HTTPException(status_code=503, detail="Skill service not initialized")
+    try:
+        skills = skill_service.list_skills()
+        return [SkillItem(**skill) for skill in skills]
+    except Exception as e:
+        logger.error("Failed to list skills: %s", e, exc_info=True)
+        raise HTTPException(status_code=500, detail=f"Failed to list skills: {str(e)}")
+
+
+@app.post("/agent/skills")
+async def create_skill(body: dict):
+    """Manually create a new skill."""
+    if not skill_service:
+        raise HTTPException(status_code=503, detail="Skill service not initialized")
+    name = (body.get("name") or "").strip()
+    if not name:
+        raise HTTPException(status_code=400, detail="name is required")
+    skill = skill_service.add_or_update_skill(
+        name=name,
+        description=body.get("description", ""),
+        command_template=body.get("command_template", ""),
+        tags=[t.strip() for t in body.get("tags", []) if t.strip()],
+    )
+    return skill
+
+
+@app.patch("/agent/skills/{skill_name}")
+async def update_skill(skill_name: str, body: dict):
+    """Update an existing skill's name, description, tags, or command."""
+    if not skill_service:
+        raise HTTPException(status_code=503, detail="Skill service not initialized")
+    updated = skill_service.update_skill(skill_name, body)
+    if updated is None:
+        raise HTTPException(status_code=404, detail=f"Skill '{skill_name}' not found")
+    return updated
+
+
+@app.delete("/agent/skills/{skill_name}")
+async def delete_skill(skill_name: str):
+    """Delete a skill by name."""
+    if not skill_service:
+        raise HTTPException(status_code=503, detail="Skill service not initialized")
+    deleted = skill_service.delete_skill(skill_name)
+    if not deleted:
+        raise HTTPException(status_code=404, detail=f"Skill '{skill_name}' not found")
+    return {"status": "ok", "deleted": skill_name}
+
+
+@app.post("/agent/skills/{skill_name}/run")
+async def run_skill(skill_name: str, background_tasks: BackgroundTasks):
+    """Execute a skill's command_template directly via the automation service."""
+    if not skill_service:
+        raise HTTPException(status_code=503, detail="Skill service not initialized")
+    if not automation_service:
+        raise HTTPException(status_code=503, detail="Automation service not initialized")
+    skill = skill_service.get_skill(skill_name)
+    if skill is None:
+        raise HTTPException(status_code=404, detail=f"Skill '{skill_name}' not found")
+    cmd = skill.get("command_template", "").strip()
+    if not cmd:
+        raise HTTPException(status_code=400, detail="Skill has no command to run")
+    skill_service.mark_used(skill_name)
+    result = automation_service.run_powershell(cmd, approved=True, timeout_seconds=30)
+    return {"status": result.get("status"), "output": result.get("output", ""), "error": result.get("error", "")}
+
+
+# ============================================================================
+# VOICE MODE ENDPOINTS
+# ============================================================================
+
+_voice_ws_clients: list = []
+
+
+
+@app.post("/voice/start", tags=["Voice"])
+async def voice_start():
+    """Start voice mode: begin mic capture, wake-word detection, etc."""
+    if not voice_service:
+        raise HTTPException(status_code=503, detail="Voice service not available")
+    if voice_service.is_active:
+        return {"status": "already_active", "state": voice_service.state.value}
+    await asyncio.to_thread(voice_service.start)
+    return {"status": "started", "state": voice_service.state.value}
+
+
+@app.post("/voice/stop", tags=["Voice"])
+async def voice_stop():
+    """Stop voice mode completely."""
+    if not voice_service:
+        raise HTTPException(status_code=503, detail="Voice service not available")
+    if not voice_service.is_active:
+        return {"status": "already_off"}
+    await asyncio.to_thread(voice_service.stop)
+    return {"status": "stopped"}
+
+
+@app.get("/voice/status", tags=["Voice"])
+async def voice_status():
+    """Get current voice mode state."""
+    if not voice_service:
+        return {"active": False, "state": "unavailable"}
+    return voice_service.get_status()
+
+
+@app.websocket("/voice/ws")
+async def voice_websocket(websocket: WebSocket):
+    """
+    WebSocket for real-time voice events.
+    Clients connect here to receive state changes, transcripts, and TTS text.
+    """
+    await websocket.accept()
+
+    event_queue: asyncio.Queue = asyncio.Queue()
+    loop = asyncio.get_event_loop()
+
+    def on_event(event):
+        """Called from voice_service background thread -- schedule into event loop."""
+        try:
+            loop.call_soon_threadsafe(event_queue.put_nowait, event)
+        except Exception:
+            pass
+
+    if voice_service:
+        voice_service.add_event_callback(on_event)
+
+    try:
+        while True:
+            try:
+                event = await asyncio.wait_for(event_queue.get(), timeout=30.0)
+                await websocket.send_json(event)
+            except asyncio.TimeoutError:
+                await websocket.send_json({"type": "ping"})
+            except WebSocketDisconnect:
+                break
+    except Exception:
+        pass
+    finally:
+        if voice_service:
+            voice_service.remove_event_callback(on_event)
+
+
+
+
+@app.post("/voice/transcribe", tags=["Voice"])
+async def voice_transcribe(request: Request, sample_rate: int = 16000):
+    """
+    Run STT on audio sent from the client (e.g. browser mic).
+    Body: raw PCM 16-bit LE mono. Query: sample_rate (default 16000).
+    Returns JSON: { "text": "...", "language": "..." }.
+    """
+    if not voice_service:
+        raise HTTPException(status_code=503, detail="Voice service not available")
+    body = await request.body()
+    if not body or len(body) < 512:
+        return {"text": "", "language": "en"}
+    result = await asyncio.to_thread(
+        voice_service.transcribe_audio_bytes, body, sample_rate
+    )
+    if result.get("error"):
+        raise HTTPException(status_code=500, detail=result["error"])
+    return {"text": result["text"], "language": result["language"]}
+
+
+class VoiceSpeakRequest(BaseModel):
+    text: str
+
+
+@app.post("/voice/speak", tags=["Voice"])
+async def voice_speak(payload: VoiceSpeakRequest):
+    """
+    Synthesize text to speech and return MP3 bytes for browser playback.
+    Body: JSON { "text": "..." }. Response: audio/mpeg.
+    """
+    if not voice_service:
+        raise HTTPException(status_code=503, detail="Voice service not available")
+    mp3 = await voice_service.get_tts_audio(payload.text)
+    if not mp3:
+        raise HTTPException(status_code=400, detail="Empty or invalid text")
+    return Response(content=mp3, media_type="audio/mpeg")
+
+
+# ============================================================================
+# SOUL ENDPOINTS — See inside Jarvis's mind
+# ============================================================================
+
+@app.get("/soul/state", response_model=SoulStateResponse, tags=["Soul"])
+async def get_soul_state():
+    """Get Jarvis's current soul state: mood, personality, relationship depth."""
+    if not memory_service or not personality_engine:
+        raise HTTPException(status_code=503, detail="Soul services not initialized")
+
+    traits = personality_engine.get_all_traits()
+    level_name, _ = personality_engine.get_relationship_level()
+
+    return SoulStateResponse(
+        current_mood=memory_service.get_current_mood(),
+        mood_intensity=memory_service.get_mood_intensity(),
+        personality_traits=traits,
+        relationship_level=level_name,
+        relationship_depth=personality_engine.get_relationship_depth(),
+        total_interactions=personality_engine.get_total_interactions(),
+        messages_today=context_awareness_service.get_messages_today() if context_awareness_service else 0,
+    )
+
+
+@app.get("/soul/learnings", response_model=LearningJournalResponse, tags=["Soul"])
+async def get_soul_learnings():
+    """See what Jarvis has autonomously learned about you."""
+    if not self_learning_service:
+        raise HTTPException(status_code=503, detail="Self-learning service not initialized")
+
+    summary = self_learning_service.get_learning_summary()
+    return LearningJournalResponse(
+        total_facts=summary.get("total_facts", 0),
+        categories=summary.get("categories", {}),
+        recent_learnings=self_learning_service.get_recent_learnings(10),
+    )
+
+
+class RememberRequest(BaseModel):
+    fact: str
+
+
+@app.post("/soul/remember", tags=["Soul"])
+async def soul_remember(request: RememberRequest):
+    """Explicitly store a fact (e.g. 'Remember: my meeting is at 3pm')."""
+    if not self_learning_service:
+        raise HTTPException(status_code=503, detail="Self-learning service not initialized")
+    result = self_learning_service.add_fact_explicit(request.fact.strip(), category="user_remembered")
+    return {"stored": result.get("stored", False), "message": result.get("message", "")}
+
+
+class ForgetRequest(BaseModel):
+    query: str
+
+
+@app.post("/soul/forget", tags=["Soul"])
+async def soul_forget(request: ForgetRequest):
+    """Remove facts matching the query (e.g. 'Forget the old address')."""
+    if not self_learning_service:
+        raise HTTPException(status_code=503, detail="Self-learning service not initialized")
+    result = self_learning_service.forget_fact(request.query.strip())
+    return {"removed": result.get("removed", 0), "message": result.get("message", "")}
+
+
+@app.get("/soul/knowledge", tags=["Soul"])
+async def soul_knowledge(q: str = ""):
+    """What do you know about X? Queries learning data and knowledge graph."""
+    if not self_learning_service:
+        raise HTTPException(status_code=503, detail="Self-learning service not initialized")
+    result = self_learning_service.query_knowledge(
+        q.strip(),
+        vector_store=vector_store_service,
+        graph_service=graph_service,
+        k=8,
+    )
+    return {"summary": result.get("summary", ""), "sources": result.get("sources", [])}
+
+
+@app.get("/soul/introspection", response_model=IntrospectionResponse, tags=["Soul"])
+async def get_soul_introspection():
+    """Read Jarvis's self-reflections and growth insights."""
+    if not introspection_service:
+        raise HTTPException(status_code=503, detail="Introspection service not initialized")
+
+    growth = introspection_service.get_growth_summary()
+    return IntrospectionResponse(
+        current_state=growth.get("current_state", {}),
+        recent_reflections=growth.get("recent_reflections", []),
+        total_reflections=growth.get("total_reflections", 0),
+    )
+
+
+@app.post("/soul/reflect", tags=["Soul"])
+async def trigger_soul_reflection():
+    """Manually trigger a self-reflection from Jarvis."""
+    if not introspection_service:
+        raise HTTPException(status_code=503, detail="Introspection service not initialized")
+
+    reflection = introspection_service.generate_reflection()
+    return {
+        "status": "reflection_generated",
+        "reflection": reflection.get("text", ""),
+        "timestamp": reflection.get("timestamp", ""),
+    }
+
+
+@app.get("/soul/graph", tags=["Soul"])
+async def get_soul_graph():
+    """Get the raw Knowledge Graph relationships."""
+    if not graph_service:
+        raise HTTPException(status_code=503, detail="Knowledge Graph service not initialized")
+    
+    # Return as list of triples for easy reading
+    triples = []
+    for u, v, data in graph_service.graph.edges(data=True):
+        triples.append({
+            "subject": u,
+            "relationship": data.get("relation", ""),
+            "object": v
+        })
+        
+    return {
+        "nodes": graph_service.graph.number_of_nodes(),
+        "edges": graph_service.graph.number_of_edges(),
+        "relationships": triples
+    }
+
+
+@app.get("/soul/graph/view", tags=["Soul"])
+async def soul_graph_view():
+    if not graph_service:
+        raise HTTPException(status_code=503, detail="Graph service not initialized")
+    html_file = graph_service.generate_html_visualization()
+    if not html_file or not os.path.exists(html_file):
+        raise HTTPException(status_code=500, detail="Failed to generate graph visualization")
+    with open(html_file, "r", encoding="utf-8") as f:
+        content = f.read()
+    return Response(content=content, media_type="text/html")
+
+
+@app.post("/soul/graph/index", tags=["Soul"])
+async def soul_graph_index():
+    """Manually trigger a full codebase re-indexing."""
+    if not graph_service:
+        raise HTTPException(status_code=503, detail="Graph service not initialized")
+    asyncio.create_task(asyncio.to_thread(graph_service.index_codebase))
+    return {"status": "ok", "detail": "Codebase indexing triggered in background"}
+
+
+class GraphExtractRequest(BaseModel):
+    message: str
+
+@app.post("/soul/graph/extract", tags=["Soul"])
+async def soul_graph_extract(request: GraphExtractRequest):
+    """Manually extract triples from a specific message and add to graph."""
+    if not graph_service:
+        raise HTTPException(status_code=503, detail="Graph service not initialized")
+    
+    graph_service.extract_and_add_triples(request.message)
+    
+    return {
+        "status": "ok",
+        "message": "Triples extracted and added to graph",
+        "nodes": graph_service.graph.number_of_nodes(),
+        "edges": graph_service.graph.number_of_edges()
+    }
+
+
+@app.post("/soul/graph/prune", tags=["Soul"])
+async def soul_graph_prune():
+    """Remove all codebase-indexing and non-personal nodes from the Knowledge Graph."""
+    if not graph_service:
+        raise HTTPException(status_code=503, detail="Graph service not initialized")
+    removed = graph_service.prune_junk()
+    return {
+        "status": "ok",
+        "removed": removed,
+        "nodes": graph_service.graph.number_of_nodes(),
+        "edges": graph_service.graph.number_of_edges(),
+    }
+
+
+@app.post("/soul/graph/reset", tags=["Soul"])
+async def soul_graph_reset():
+    """Wipe the entire Knowledge Graph back to just USER node."""
+    if not graph_service:
+        raise HTTPException(status_code=503, detail="Graph service not initialized")
+    graph_service.graph.clear()
+    graph_service.graph.add_node("USER", type="Person")
+    graph_service._save_graph()
+    return {"status": "ok", "message": "Knowledge graph reset to empty."}
+
+
+# ── Long-Term Memory endpoints ───────────────────────────────────────────────
+
+@app.get("/memory/recall", tags=["Memory"])
+async def memory_recall(q: str = "", days: int = 0, limit: int = 5):
+    if not long_term_memory:
+        return {"results": []}
+    if q:
+        return {"results": long_term_memory.recall(q, limit=limit, days=days or None)}
+    return {"results": long_term_memory.recall_recent(limit)}
+
+
+@app.get("/memory/timeline", tags=["Memory"])
+async def memory_timeline(days: int = 30):
+    if not long_term_memory:
+        return {"timeline": {}}
+    return {"timeline": long_term_memory.get_timeline(days)}
+
+
+@app.get("/memory/stats", tags=["Memory"])
+async def memory_stats():
+    if not long_term_memory:
+        return {}
+    return long_term_memory.get_stats()
+
+
+# ── Chain-of-Thought endpoints ───────────────────────────────────────────────
+
+@app.post("/reasoning/analyze", tags=["Reasoning"])
+async def reasoning_analyze(body: dict):
+    if not reasoning_engine:
+        raise HTTPException(503, "Reasoning engine not initialized")
+    question = body.get("question", "")
+    context = body.get("context", "")
+    needs = reasoning_engine.needs_reasoning(question)
+    steps = reasoning_engine.generate_thinking_steps(question, context) if needs else []
+    return {"needs_reasoning": needs, "steps": steps}
+
+
+# ── Goal Tracking endpoints ──────────────────────────────────────────────────
+
+@app.get("/goals", tags=["Goals"])
+async def list_goals(status: str = None):
+    if not goal_service:
+        return {"goals": []}
+    return {"goals": goal_service.list_goals(status)}
+
+
+@app.post("/goals", tags=["Goals"])
+async def create_goal(body: dict):
+    if not goal_service:
+        raise HTTPException(503, "Goal service not initialized")
+    goal = goal_service.create_goal(
+        title=body.get("title", "Untitled"),
+        description=body.get("description", ""),
+        deadline=body.get("deadline"),
+        milestones=body.get("milestones"),
+    )
+    return goal_service._enrich(goal)
+
+
+@app.get("/goals/{goal_id}", tags=["Goals"])
+async def get_goal(goal_id: str):
+    if not goal_service:
+        raise HTTPException(503)
+    g = goal_service.get_goal(goal_id)
+    if not g:
+        raise HTTPException(404, "Goal not found")
+    return g
+
+
+@app.patch("/goals/{goal_id}", tags=["Goals"])
+async def update_goal(goal_id: str, body: dict):
+    if not goal_service:
+        raise HTTPException(503)
+    g = goal_service.update_goal(goal_id, **body)
+    if not g:
+        raise HTTPException(404, "Goal not found")
+    return goal_service._enrich(g)
+
+
+@app.delete("/goals/{goal_id}", tags=["Goals"])
+async def delete_goal(goal_id: str):
+    if not goal_service:
+        raise HTTPException(503)
+    ok = goal_service.delete_goal(goal_id)
+    if not ok:
+        raise HTTPException(404, "Goal not found")
+    return {"status": "ok"}
+
+
+@app.post("/goals/{goal_id}/milestones/{milestone_id}/complete", tags=["Goals"])
+async def complete_milestone(goal_id: str, milestone_id: str):
+    if not goal_service:
+        raise HTTPException(503)
+    g = goal_service.complete_milestone(goal_id, milestone_id)
+    if not g:
+        raise HTTPException(404, "Goal or milestone not found")
+    return goal_service._enrich(g)
+
+
+@app.post("/goals/{goal_id}/notes", tags=["Goals"])
+async def add_goal_note(goal_id: str, body: dict):
+    if not goal_service:
+        raise HTTPException(503)
+    g = goal_service.add_note(goal_id, body.get("text", ""))
+    if not g:
+        raise HTTPException(404, "Goal not found")
+    return goal_service._enrich(g)
+
+
+@app.post("/morning-report", tags=["Morning Report"])
+async def trigger_morning_report(force: bool = False):
+    """Manually trigger a morning report to be sent via Telegram."""
+    if not morning_report_service:
+        raise HTTPException(503, "Morning Report Service not initialized")
+    
+    success = morning_report_service.send_manual_report()
+    if success:
+        return {"status": "success", "message": "Morning report sent successfully"}
+    else:
+        return {"status": "error", "message": "Failed to send morning report"}
+
+
+@app.get("/morning-report/status", tags=["Morning Report"])
+async def get_morning_report_status():
+    """Check if morning report has been sent today."""
+    if not morning_report_service:
+        raise HTTPException(503, "Morning Report Service not initialized")
+    
+    return {
+        "sent_today": morning_report_service.is_first_login_today() == False,
+        "can_trigger": True
+    }
+
+
+# ── Fact Verification endpoints ──────────────────────────────────────────────
+
+@app.post("/verify", tags=["FactCheck"])
+async def verify_fact(body: dict):
+    if not fact_checker:
+        raise HTTPException(503, "Fact checker not initialized")
+    claim = body.get("claim", "")
+    context = body.get("context", "")
+    deep = body.get("deep", False)
+    if deep:
+        return fact_checker.verify(claim, context)
+    return fact_checker.quick_check(claim)
+
+
+# ── Cost Controls endpoints ──────────────────────────────────────────────────
+
+@app.get("/stats/cost-controls", tags=["Stats"])
+async def get_cost_controls():
+    return UsageTracker.get().get_cost_status()
+
+
+@app.post("/stats/cost-controls", tags=["Stats"])
+async def set_cost_controls(body: dict):
+    UsageTracker.get().set_limits(
+        daily=body.get("daily_limit"),
+        monthly=body.get("monthly_limit"),
+    )
+    return UsageTracker.get().get_cost_status()
+
+
+# ── Proactive Service endpoints ──────────────────────────────────────────────
+
+@app.get("/soul/proactive/pending", tags=["Soul"])
+async def get_proactive_pending():
+    """Return (and clear) any queued proactive messages from Jarvis."""
+    if not proactive_service:
+        return {"messages": []}
+    return {"messages": proactive_service.pop_pending()}
+
+
+@app.get("/soul/proactive/status", tags=["Soul"])
+async def get_proactive_status():
+    """Return the current status of the proactive service."""
+    if not proactive_service:
+        return {"running": False}
+    return proactive_service.get_status()
+
+
+@app.post("/soul/proactive/trigger", tags=["Soul"])
+async def trigger_proactive():
+    """Manually force a proactive message right now (for testing)."""
+    if not proactive_service:
+        raise HTTPException(status_code=503, detail="Proactive service not initialized")
+    msg = proactive_service.trigger_now(reason="manual_trigger")
+    if msg:
+        return {"status": "ok", "message": msg}
+    return {"status": "skipped", "message": "Not enough pattern data yet."}
+
+
+@app.get("/soul/proactive/history", tags=["Soul"])
+async def get_proactive_history():
+    """Return the history of past proactive messages."""
+    if not proactive_service:
+        return {"history": []}
+    return {"history": proactive_service.get_history()}
+
+
+@app.get("/soul/proactive/insights", tags=["Soul"])
+async def get_proactive_insights():
+    """Return consolidated proactive intelligence snapshot."""
+    if not proactive_service:
+        raise HTTPException(status_code=503, detail="Proactive service not initialized")
+    return proactive_service.get_intelligence_snapshot()
+
+
+# ------------------------------------------------------------
+# FRONTEND — serve the React SPA from "new frontend/dist"
+# (falls back to the old vanilla "frontend/" if React build missing)
+# ------------------------------------------------------------
+_REACT_DIR = Path(__file__).resolve().parent.parent / "new frontend" / "dist"
+_LEGACY_DIR = Path(__file__).resolve().parent.parent / "frontend"
+_FRONTEND_DIR = _REACT_DIR if _REACT_DIR.is_dir() else _LEGACY_DIR
+
+@app.get("/", include_in_schema=False)
+async def serve_frontend_root():
+    return FileResponse(_FRONTEND_DIR / "index.html")
+
+if _FRONTEND_DIR.is_dir():
+    app.mount("/assets", StaticFiles(directory=str(_FRONTEND_DIR / "assets")), name="frontend-assets")
+
+    @app.get("/{full_path:path}", include_in_schema=False)
+    async def spa_fallback(full_path: str):
+        """SPA catch-all: return index.html for client-side routes."""
+        file = _FRONTEND_DIR / full_path
+        if file.is_file():
+            return FileResponse(file)
+        return FileResponse(_FRONTEND_DIR / "index.html")
+
+
+# ------------------------------------------------------------
+# STANDALONE RUN (python -m app.main)
+# ------------------------------------------------------------
+def run():
+    uvicorn.run(
+        "app.main:app",
+        host="0.0.0.0",
+        port=8000,
+        reload=True,
+        log_level="info"
+    )
+
+
+if __name__ == "__main__":
+    run()

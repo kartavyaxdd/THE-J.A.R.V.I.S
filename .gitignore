@@ -1,0 +1,9 @@
+﻿.env
+database/
+tmp/
+__pycache__/
+*.log
+.venv/
+node_modules/
+dist/
+build/

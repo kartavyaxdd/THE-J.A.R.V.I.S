@@ -1,0 +1,241 @@
+const BASE = "";
+
+function authHeaders(): Record<string, string> {
+  const token = localStorage.getItem("jarvis_token");
+  const deviceId = localStorage.getItem("jarvis_device_id") ?? crypto.randomUUID();
+  if (!localStorage.getItem("jarvis_device_id")) {
+    localStorage.setItem("jarvis_device_id", deviceId);
+  }
+  const h: Record<string, string> = {
+    "Content-Type": "application/json",
+    "X-Device-Id": deviceId,
+  };
+  if (token) h["X-Auth-Token"] = token;
+  return h;
+}
+
+async function get<T = any>(path: string): Promise<T> {
+  const res = await fetch(`${BASE}${path}`, { headers: authHeaders() });
+  if (!res.ok) throw new Error(`GET ${path} → ${res.status}`);
+  return res.json();
+}
+
+async function post<T = any>(path: string, body?: any): Promise<T> {
+  const res = await fetch(`${BASE}${path}`, {
+    method: "POST",
+    headers: authHeaders(),
+    body: body != null ? JSON.stringify(body) : undefined,
+  });
+  if (!res.ok) throw new Error(`POST ${path} → ${res.status}`);
+  return res.json();
+}
+
+async function del(path: string): Promise<void> {
+  const res = await fetch(`${BASE}${path}`, {
+    method: "DELETE",
+    headers: authHeaders(),
+  });
+  if (!res.ok) throw new Error(`DELETE ${path} → ${res.status}`);
+}
+
+async function patch<T = any>(path: string, body?: any): Promise<T> {
+  const res = await fetch(`${BASE}${path}`, {
+    method: "PATCH",
+    headers: authHeaders(),
+    body: body != null ? JSON.stringify(body) : undefined,
+  });
+  if (!res.ok) throw new Error(`PATCH ${path} → ${res.status}`);
+  return res.json();
+}
+
+/* ─── Auth ─── */
+export const auth = {
+  status: () => get<{ required: boolean }>("/auth/status"),
+  verify: () => get<{ valid: boolean }>("/auth/verify"),
+  login: (pin: string) => post<{ ok: boolean; token: string }>("/auth/login", { pin }),
+};
+
+/* ─── Settings ─── */
+export const settings = {
+  get: () => get<{ settings: Record<string, any> }>("/settings"),
+  update: (s: Record<string, any>) => post("/settings", s),
+};
+
+/* ─── Reminders ─── */
+export const reminders = {
+  list: () => get<{ reminders: any[] }>("/reminders"),
+  create: (message: string, reminder_time: string) =>
+    post("/reminders", { message, reminder_time }),
+  remove: (id: string) => del(`/reminders/${id}`),
+};
+
+/* ─── Goals ─── */
+export const goals = {
+  list: () => get<{ goals: any[] }>("/goals"),
+  create: (body: any) => post("/goals", body),
+  update: (id: string, body: any) => patch(`/goals/${id}`, body),
+  remove: (id: string) => del(`/goals/${id}`),
+  completeMilestone: (goalId: string, milestoneId: string) =>
+    post(`/goals/${goalId}/milestones/${milestoneId}/complete`),
+};
+
+/* ─── Soul ─── */
+export const soul = {
+  state: () => get("/soul/state"),
+  learnings: () => get("/soul/learnings"),
+  introspection: () => get("/soul/introspection"),
+  proactivePending: () => get<{ messages: any[] }>("/soul/proactive/pending"),
+  proactiveStatus: () => get("/soul/proactive/status"),
+  proactiveHistory: () => get<{ history: any[] }>("/soul/proactive/history"),
+  proactiveInsights: () => get("/soul/proactive/insights"),
+  proactiveTrigger: () => post("/soul/proactive/trigger"),
+};
+
+/* ─── Stats ─── */
+export const stats = {
+  usage: () => get("/stats/usage"),
+  costControls: () => get("/stats/cost-controls"),
+  updateCostControls: (body: any) => post("/stats/cost-controls", body),
+};
+
+/* ─── Skills ─── */
+export const skills = {
+  list: () => get<{ skills: any[] }>("/agent/skills"),
+  run: (name: string) => post(`/agent/skills/${encodeURIComponent(name)}/run`),
+};
+
+/* ─── Screen Awareness ─── */
+export const screen = {
+  status: () => get<{ available: boolean; screenshot_path: string | null }>("/screen/status"),
+  analyze: (body?: {
+    prompt?: string;
+    detail_level?: "brief" | "detailed";
+    include_window_context?: boolean;
+    send_to_telegram?: boolean;
+    telegram_caption?: string;
+  }) => post<{
+    screenshot_path: string;
+    screenshot_meta?: {
+      captured_at?: string;
+      width?: number;
+      height?: number;
+      left?: number;
+      top?: number;
+      display_count?: number;
+    };
+    active_window: { process: string; title: string };
+    description: string;
+    detail_level?: "brief" | "detailed";
+    telegram_sent?: boolean;
+  }>("/screen/analyze", body ?? {}),
+};
+
+/* ─── Chat sessions ─── */
+export const chatSessions = {
+  list: () => get("/chat/sessions"),
+  history: (sessionId: string) => get(`/chat/history/${sessionId}`),
+};
+
+/* ─── Agent SSE streaming ─── */
+export interface AgentStreamCallbacks {
+  onActivity?: (step: string, message: string) => void;
+  onThinking?: (title: string, content: string, confidence: string) => void;
+  onChunk?: (text: string) => void;
+  onAudio?: (base64: string) => void;
+  onClientAction?: (action: string, data: any) => void;
+  onMetadata?: (mode: string, sessionId: string) => void;
+  onDone?: (sessionId: string) => void;
+  onError?: (msg: string) => void;
+}
+
+export function agentStream(
+  message: string,
+  sessionId: string | null,
+  callbacks: AgentStreamCallbacks,
+  opts?: { tts?: boolean; mode?: string }
+): AbortController {
+  const ctrl = new AbortController();
+  const headers = authHeaders();
+  const endpoint = opts?.mode === "realtime" ? "/chat/realtime/stream" : "/agent/stream";
+
+  const body: any = { message, tts: opts?.tts ?? false };
+  if (sessionId) body.session_id = sessionId;
+
+  fetch(`${BASE}${endpoint}`, {
+    method: "POST",
+    headers,
+    body: JSON.stringify(body),
+    signal: ctrl.signal,
+  })
+    .then(async (res) => {
+      if (!res.ok) {
+        callbacks.onError?.(`HTTP ${res.status}`);
+        return;
+      }
+      const reader = res.body!.getReader();
+      const decoder = new TextDecoder();
+      let buf = "";
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buf += decoder.decode(value, { stream: true });
+        const lines = buf.split("\n");
+        buf = lines.pop()!;
+        for (const line of lines) {
+          if (!line.startsWith("data: ")) continue;
+          const raw = line.slice(6).trim();
+          if (!raw || raw === "[DONE]") continue;
+          try {
+            const ev = JSON.parse(raw);
+            if (ev.type) {
+              switch (ev.type) {
+                case "activity":
+                  callbacks.onActivity?.(ev.step, ev.message);
+                  break;
+                case "thinking":
+                  callbacks.onThinking?.(ev.title, ev.content, ev.confidence);
+                  break;
+                case "chunk":
+                  callbacks.onChunk?.(ev.chunk);
+                  break;
+                case "audio":
+                  callbacks.onAudio?.(ev.audio);
+                  break;
+                case "client_action":
+                  callbacks.onClientAction?.(ev.action, ev);
+                  break;
+                case "metadata":
+                  callbacks.onMetadata?.(ev.mode, ev.session_id);
+                  break;
+                case "done":
+                  callbacks.onDone?.(ev.session_id);
+                  break;
+                case "error":
+                  callbacks.onError?.(ev.error);
+                  break;
+              }
+            } else {
+              if (ev.chunk) callbacks.onChunk?.(ev.chunk);
+              if (ev.audio) callbacks.onAudio?.(ev.audio);
+              if (ev.search_results) callbacks.onActivity?.("searching", "Search complete");
+              if (ev.session_id && !ev.chunk && !ev.audio) callbacks.onMetadata?.("realtime", ev.session_id);
+              if (ev.done === true) callbacks.onDone?.(ev.session_id || "");
+              if (ev.error) callbacks.onError?.(ev.error);
+            }
+          } catch {}
+        }
+      }
+    })
+    .catch((err) => {
+      if (err.name !== "AbortError") callbacks.onError?.(err.message);
+    });
+
+  return ctrl;
+}
+
+/* ─── Voice call WebSocket ─── */
+export function openCallSocket(): WebSocket {
+  const proto = location.protocol === "https:" ? "wss:" : "ws:";
+  const url = `${proto}//${location.host}/voice/call`;
+  return new WebSocket(url);
+}

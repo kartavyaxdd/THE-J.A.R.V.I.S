@@ -1,0 +1,35 @@
+fastapi
+uvicorn[standard]
+python-multipart
+langchain
+langchain-text-splitters
+langchain-groq
+langchain-community
+langchain-core
+sentence-transformers
+faiss-cpu
+python-dotenv
+pydantic
+numpy
+requests
+rich
+tavily-python
+cohere
+langchain-huggingface
+pypdf
+python-docx
+edge-tts
+# faster-whisper (removed - using Groq Whisper instead)
+sounddevice
+pygame
+scipy
+onnxruntime
+# STT/VAD: Silero VAD loads via torch.hub; GPU Whisper needs CUDA
+# For GPU (CUDA 12.1): pip install torch --index-url https://download.pytorch.org/whl/cu121
+torch>=2.0.0
+pandas
+tabula-py
+pytesseract
+Pillow
+pdf2image
+rapidocr-onnxruntime
