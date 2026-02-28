@@ -13,7 +13,7 @@ from app.services.groq_service import GroqService, escape_curly_braces
 from app.services.vector_store import VectorStoreService
 from app.utils.time_info import get_time_information
 from app.utils.retry import with_retry
-from config import JARVIS_SYSTEM_PROMPT
+from config import JARVIS_SYSTEM_PROMPT, TAVILY_API_KEY
 
 logger = logging.getLogger("J.A.R.V.I.S")
 
@@ -26,7 +26,8 @@ class RealtimeGroqService(GroqService):
 
     def __init__(self, vector_store_service: VectorStoreService):
         super().__init__(vector_store_service)
-        tavily_api_key = os.getenv("TAVILY_API_KEY", "").strip()
+        # Prefer config-loaded key (dotenv already resolved), fallback to environment.
+        tavily_api_key = (TAVILY_API_KEY or os.getenv("TAVILY_API_KEY", "")).strip()
         if tavily_api_key and TavilyClient is not None:
             self.tavily_client = TavilyClient(api_key=tavily_api_key)
             logger.info("Tavily search client initialized successfully")

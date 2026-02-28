@@ -111,6 +111,16 @@ class GroqSTTService:
         """
         ffmpeg = shutil.which("ffmpeg")
         if not ffmpeg:
+            # Common Windows install path for winget (Gyan.FFmpeg)
+            candidate = Path("C:/Program Files/ffmpeg/bin/ffmpeg.exe")
+            if candidate.exists():
+                ffmpeg = str(candidate)
+        if not ffmpeg:
+            # Winget cache install path (no PATH update yet)
+            candidate = Path(r"C:\Users\karta\AppData\Local\Microsoft\WinGet\Packages\Gyan.FFmpeg_Microsoft.Winget.Source_8wekyb3d8bbwe\ffmpeg-8.0.1-full_build\bin\ffmpeg.exe")
+            if candidate.exists():
+                ffmpeg = str(candidate)
+        if not ffmpeg:
             logger.warning("ffmpeg not found; cannot convert .oga for STT")
             return None
 

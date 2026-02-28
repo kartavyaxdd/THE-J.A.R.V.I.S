@@ -47,7 +47,8 @@ BASE_DIR = Path(__file__).parent
 # -----------------------------------------------------------------------------
 # Load environment variables from .env file (if it exists).
 # Use explicit path so it works regardless of current working directory.
-load_dotenv(dotenv_path=BASE_DIR / ".env")
+# Override empty/previously-set values to ensure .env is authoritative.
+load_dotenv(dotenv_path=BASE_DIR / ".env", override=True)
 
 # ============================================================================
 # DATABASE PATHS
