@@ -32,6 +32,7 @@ _VALID_TOKEN  = hashlib.sha256(f"jarvis-v1:{JARVIS_PIN}".encode()).hexdigest() i
 _AUTH_SKIP_PATHS = {"/", "/auth/status", "/auth/login", "/auth/verify",
                     "/auth/cross-device", "/auth/cross-device-status",
                     "/auth/pc-command", "/auth/pc-command-status",
+                    "/auth/google/status", "/auth/google/url", "/auth/google/callback",
                     "/health", "/docs", "/openapi.json", "/redoc"}
 
 # Cross-device unlock token (separate from login PIN)
@@ -507,6 +508,78 @@ async def lifespan(app: FastAPI):
         except Exception as e:
             logger.warning(f"Finance connector registration failed: {e}")
 
+        # Global references for Google connectors
+        gmail_connector = None
+        calendar_connector = None
+
+        logger.info("Initializing Google connectors (Gmail + Calendar)...")
+        try:
+            from app.connectors.examples.google_connectors import GmailConnector, GoogleCalendarConnector
+            from app.connectors.auth import OAuth2Auth, OAuth2Config
+
+            google_client_id = os.getenv("GOOGLE_CLIENT_ID", "")
+            google_client_secret = os.getenv("GOOGLE_CLIENT_SECRET", "")
+            google_redirect_uri = os.getenv("GOOGLE_REDIRECT_URI", "http://localhost:8080/callback")
+            google_token_file = BASE_DIR / "database" / "google_tokens.json"
+
+            if not google_client_id or not google_client_secret:
+                logger.warning("Google OAuth credentials not configured. Set GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET in .env")
+            else:
+                oauth_config = OAuth2Config(
+                    client_id=google_client_id,
+                    client_secret=google_client_secret,
+                    token_url="https://oauth2.googleapis.com/token",
+                    authorization_url="https://accounts.google.com/o/oauth2/v2/auth",
+                    redirect_uri=google_redirect_uri,
+                    scope="https://www.googleapis.com/auth/gmail.readonly https://www.googleapis.com/auth/gmail.send https://www.googleapis.com/auth/calendar",
+                )
+
+                # Load existing tokens if available
+                if google_token_file.exists():
+                    try:
+                        token_data = json.loads(google_token_file.read_text())
+                        oauth_config.access_token = token_data.get("access_token")
+                        oauth_config.refresh_token = token_data.get("refresh_token")
+                        oauth_config.token_expires_at = token_data.get("expires_at")
+                        logger.info("Loaded Google OAuth tokens from file")
+                    except Exception as e:
+                        logger.warning(f"Failed to load Google tokens: {e}")
+
+                # Create Gmail connector
+                gmail_connector = GmailConnector(ConnectorConfig(
+                    base_url="https://www.googleapis.com",
+                    auth_type=AuthType.OAUTH2,
+                    auth_config={
+                        "client_id": google_client_id,
+                        "client_secret": google_client_secret,
+                        "token_url": "https://oauth2.googleapis.com/token",
+                        "authorization_url": "https://accounts.google.com/o/oauth2/v2/auth",
+                        "redirect_uri": google_redirect_uri,
+                        "scope": "https://www.googleapis.com/auth/gmail.readonly https://www.googleapis.com/auth/gmail.send",
+                    },
+                ))
+
+                # Create Calendar connector
+                calendar_connector = GoogleCalendarConnector(ConnectorConfig(
+                    base_url="https://www.googleapis.com",
+                    auth_type=AuthType.OAUTH2,
+                    auth_config={
+                        "client_id": google_client_id,
+                        "client_secret": google_client_secret,
+                        "token_url": "https://oauth2.googleapis.com/token",
+                        "authorization_url": "https://accounts.google.com/o/oauth2/v2/auth",
+                        "redirect_uri": google_redirect_uri,
+                        "scope": "https://www.googleapis.com/auth/calendar",
+                    },
+                ))
+
+                register_connector(gmail_connector)
+                register_connector(calendar_connector)
+                logger.info("Google Gmail + Calendar connectors registered successfully")
+
+        except Exception as e:
+            logger.warning(f"Google connectors registration failed: {e}")
+
         logger.info("Initializing chat service (with soul integration)...")
         chat_service = ChatService(
             groq_service=groq_service,
@@ -811,6 +884,113 @@ async def pc_command_auth(body: dict):
 @app.get("/auth/pc-command-status")
 async def pc_command_status():
     return {"locked": _PC_CMD_LOCKED}
+
+
+# ── Google OAuth Endpoints ────────────────────────────────────────────────────
+@app.get("/auth/google/status")
+async def google_auth_status():
+    """Check if Google OAuth tokens exist and are valid."""
+    from config import GOOGLE_TOKEN_FILE
+    if not GOOGLE_TOKEN_FILE.exists():
+        return {"authenticated": False, "message": "Not authenticated. Call /auth/google/url to get authorization URL."}
+    
+    try:
+        token_data = json.loads(GOOGLE_TOKEN_FILE.read_text())
+        has_access = bool(token_data.get("access_token"))
+        has_refresh = bool(token_data.get("refresh_token"))
+        
+        if not has_access and not has_refresh:
+            return {"authenticated": False, "message": "Tokens invalid. Re-authenticate."}
+        
+        return {"authenticated": True, "has_refresh_token": has_refresh}
+    except Exception as e:
+        return {"authenticated": False, "message": f"Error reading tokens: {e}"}
+
+
+@app.get("/auth/google/url")
+async def google_auth_url():
+    """Get the Google OAuth authorization URL."""
+    from config import GOOGLE_CLIENT_ID, GOOGLE_REDIRECT_URI
+    from app.connectors.auth import OAuth2Config
+    import urllib.parse
+    
+    if not GOOGLE_CLIENT_ID:
+        return JSONResponse({"error": "GOOGLE_CLIENT_ID not configured"}, status_code=400)
+    
+    scopes = [
+        "https://www.googleapis.com/auth/gmail.readonly",
+        "https://www.googleapis.com/auth/gmail.send",
+        "https://www.googleapis.com/auth/calendar",
+    ]
+    
+    params = {
+        "response_type": "code",
+        "client_id": GOOGLE_CLIENT_ID,
+        "redirect_uri": GOOGLE_REDIRECT_URI,
+        "scope": " ".join(scopes),
+        "access_type": "offline",
+        "prompt": "consent",
+    }
+    
+    auth_url = f"https://accounts.google.com/o/oauth2/v2/auth?{urllib.parse.urlencode(params)}"
+    
+    return {
+        "url": auth_url,
+        "redirect_uri": GOOGLE_REDIRECT_URI,
+        "instructions": "Open the URL, grant access, then you'll be redirected to the callback URL. Copy the 'code' parameter from the redirect URL and call /auth/google/callback with it."
+    }
+
+
+@app.post("/auth/google/callback")
+async def google_auth_callback(body: dict):
+    """Exchange authorization code for tokens."""
+    from config import GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, GOOGLE_REDIRECT_URI, GOOGLE_TOKEN_FILE
+    import requests
+    
+    code = body.get("code", "").strip()
+    if not code:
+        return JSONResponse({"error": "Authorization code required"}, status_code=400)
+    
+    if not GOOGLE_CLIENT_ID or not GOOGLE_CLIENT_SECRET:
+        return JSONResponse({"error": "Google OAuth not configured"}, status_code=400)
+    
+    try:
+        # Exchange code for tokens
+        data = {
+            "grant_type": "authorization_code",
+            "code": code,
+            "client_id": GOOGLE_CLIENT_ID,
+            "client_secret": GOOGLE_CLIENT_SECRET,
+            "redirect_uri": GOOGLE_REDIRECT_URI,
+        }
+        
+        response = requests.post(
+            "https://oauth2.googleapis.com/token",
+            data=data,
+            headers={"Content-Type": "application/x-www-form-urlencoded"},
+            timeout=30,
+        )
+        
+        if response.status_code != 200:
+            return JSONResponse({"error": f"Token exchange failed: {response.text}"}, status_code=400)
+        
+        token_data = response.json()
+        
+        # Save tokens
+        GOOGLE_TOKEN_FILE.parent.mkdir(parents=True, exist_ok=True)
+        GOOGLE_TOKEN_FILE.write_text(json.dumps(token_data, indent=2))
+        
+        logger.info("Google OAuth tokens saved successfully")
+        
+        return {
+            "ok": True,
+            "message": "Authentication successful! You can now use Gmail and Calendar.",
+            "expires_in": token_data.get("expires_in"),
+        }
+        
+    except Exception as e:
+        logger.error(f"Google OAuth callback error: {e}")
+        return JSONResponse({"error": str(e)}, status_code=500)
 
 
 # ── Device identification helper ──────────────────────────────────────────────

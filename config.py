@@ -186,6 +186,15 @@ TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "")
 TELEGRAM_CHAT_ID = os.getenv("TELEGRAM_CHAT_ID", "")
 
 # ============================================================================
+# GOOGLE OAUTH CONFIGURATION (Gmail + Calendar)
+# ============================================================================
+
+GOOGLE_CLIENT_ID = os.getenv("GOOGLE_CLIENT_ID", "")
+GOOGLE_CLIENT_SECRET = os.getenv("GOOGLE_CLIENT_SECRET", "")
+GOOGLE_REDIRECT_URI = os.getenv("GOOGLE_REDIRECT_URI", "http://localhost:8080/callback")
+GOOGLE_TOKEN_FILE = BASE_DIR / "database" / "google_tokens.json"
+
+# ============================================================================
 # VOICE MODE CONFIGURATION
 # ============================================================================
 # Voice mode lets you talk to Jarvis via microphone and hear responses aloud.
