@@ -334,6 +334,7 @@ class BaseConnector(ABC):
                 access_token=self.config.auth_config.get("access_token"),
                 refresh_token=self.config.auth_config.get("refresh_token"),
                 token_expires_at=self.config.auth_config.get("token_expires_at"),
+                token_file_path=self.config.auth_config.get("token_file_path"),
             )
             self._auth_handler = OAuth2Auth(oauth_cfg)
             return

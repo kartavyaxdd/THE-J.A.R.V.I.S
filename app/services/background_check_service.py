@@ -35,7 +35,7 @@ class BackgroundCheckService:
     ):
         self.interval_seconds = interval_minutes * 60
         self.telegram = telegram_service
-        self.groq_service = groq_service
+        self._groq_service = groq_service
         self.enabled = enabled
         
         self._state: Dict = {}
@@ -310,15 +310,17 @@ def get_background_check_service() -> Optional[BackgroundCheckService]:
 def init_background_check_service(
     interval_minutes: int = DEFAULT_INTERVAL_MINUTES,
     telegram_service=None,
+    groq_service=None,
     enabled: bool = True,
 ) -> BackgroundCheckService:
     """Initialize the global background check service."""
     global _background_check_service
-    
+
     _background_check_service = BackgroundCheckService(
         interval_minutes=interval_minutes,
         telegram_service=telegram_service,
+        groq_service=groq_service,
         enabled=enabled,
     )
-    
+
     return _background_check_service

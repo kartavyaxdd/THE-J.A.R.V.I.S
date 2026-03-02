@@ -288,7 +288,11 @@ class OAuth2Auth(AuthHandler):
             from pathlib import Path
             token_path = Path(self.config.token_file_path)
             token_path.parent.mkdir(parents=True, exist_ok=True)
-            token_path.write_text(json.dumps(token_data, indent=2))
+            # Create a copy with expires_at for proper persistence
+            data_to_save = dict(token_data)
+            if self._expires_at:
+                data_to_save["expires_at"] = self._expires_at
+            token_path.write_text(json.dumps(data_to_save, indent=2))
             logger.info(f"OAuth tokens saved to {token_path}")
         except Exception as e:
             logger.error(f"Failed to save OAuth tokens: {e}")
@@ -305,11 +309,13 @@ class OAuth2Auth(AuthHandler):
             "response_type": "code",
             "client_id": self.config.client_id,
             "redirect_uri": self.config.redirect_uri,
+            "access_type": "offline",  # Required to get refresh token
+            "prompt": "consent",  # Force consent screen to ensure refresh token is returned
         }
-        
+
         if self.config.scope:
             params["scope"] = self.config.scope
-        
+
         if state:
             params["state"] = state
         

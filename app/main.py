@@ -563,11 +563,13 @@ async def lifespan(app: FastAPI):
                         token_data = json.loads(google_token_file.read_text())
                         access_token = token_data.get("access_token")
                         refresh_token = token_data.get("refresh_token")
-                        # Convert expires_in to timestamp
-                        expires_in = token_data.get("expires_in")
-                        if expires_in:
-                            import time
-                            token_expires_at = time.time() + expires_in
+                        # Load expires_at timestamp if available
+                        token_expires_at = token_data.get("expires_at")
+                        if not token_expires_at:
+                            # Token file missing expires_at (created before persistence fix)
+                            # Force refresh by marking as expired - refresh will update the file
+                            token_expires_at = 0  # Expired - will trigger refresh on first use
+                            logger.info("Token file missing expires_at, will trigger refresh on first use")
                         logger.info("Loaded Google OAuth tokens from file")
                     except Exception as e:
                         logger.warning(f"Failed to load Google tokens: {e}")
@@ -643,7 +645,7 @@ async def lifespan(app: FastAPI):
                 proactive_service._telegram = tg_svc
                 logger.info("Proactive service updated with reminder + Telegram integrations")
             if background_check:
-                background_check.telegram_service = tg_svc
+                background_check.telegram = tg_svc
                 logger.info("Background check service updated with Telegram notifications")
         except Exception as e:
             logger.warning("Telegram service init failed: %s", e)
