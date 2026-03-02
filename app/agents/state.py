@@ -18,6 +18,9 @@ class AgentState(TypedDict):
     graph_context: str
     nlp_insight: str              # Intent, sentiment, sarcasm/idiom note (from NLPService)
     
+    # Tool history - accumulates across conversation for LLM awareness
+    tool_history: List[Dict[str, Any]]  # [{"tool": "name", "result": "...", "timestamp": "..."}]
+    
     # Outputs from the Supervisor node
     next_node: str               # "chat", "automation", or "finish"
     

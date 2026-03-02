@@ -357,6 +357,13 @@ class CalendarCreateEventTool(Tool):
         start = _parse_datetime(start)
         end = _parse_datetime(end)
         
+        import logging
+        logging.getLogger("J.A.R.V.I.S").info(f"Calendar create_event: title={title}, start={start}, end={end}")
+        
+        # Validate datetime format
+        if 'T' not in start or 'T' not in end:
+            return {"status": "error", "output": "", "error": f"Invalid date format: start={start}, end={end}. Use ISO format like 2026-03-03T14:00:00Z"}
+        
         result = calendar.create_event(
             title=title,
             start=start,

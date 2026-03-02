@@ -476,6 +476,22 @@ async def lifespan(app: FastAPI):
         tm.register_daemon("proactive", proactive_service._thread)
         logger.info("  Proactive companion service started")
 
+        # Initialize tg_svc early (will be properly set up later)
+        tg_svc = None
+
+        # Background email/calendar checker (every 2 hours)
+        from app.services.background_check_service import init_background_check_service
+        background_check = init_background_check_service(
+            interval_minutes=120,
+            telegram_service=tg_svc,
+            groq_service=groq_service,
+            enabled=True,
+        )
+        if background_check:
+            background_check.start()
+            tm.register_daemon("background-check", background_check._thread)
+            logger.info("  Background email/calendar checker started")
+
         fact_checker = FactChecker(groq_service=groq_service)
         fact_checker._research = research_service
         logger.info("  Fact verification engine initialized")
@@ -626,6 +642,9 @@ async def lifespan(app: FastAPI):
                 proactive_service._reminders = reminder_service
                 proactive_service._telegram = tg_svc
                 logger.info("Proactive service updated with reminder + Telegram integrations")
+            if background_check:
+                background_check.telegram_service = tg_svc
+                logger.info("Background check service updated with Telegram notifications")
         except Exception as e:
             logger.warning("Telegram service init failed: %s", e)
             tg_svc = None
@@ -668,10 +687,24 @@ async def lifespan(app: FastAPI):
         for tool in calendar_tools:
             tool_registry.register(tool)
         logger.info(f"Google tools registered: {len(gmail_tools)} Gmail + {len(calendar_tools)} Calendar")
+
+        logger.info("Registering utility tools...")
+        from app.tools.utility_tools import create_utility_tools
+        utility_tools = create_utility_tools()
+        for tool in utility_tools:
+            tool_registry.register(tool)
+        logger.info(f"Utility tools registered: {len(utility_tools)} tools")
+        
+        logger.info("Registering email follow-up tools...")
+        from app.tools.email_tools import create_email_tools
+        email_tools = create_email_tools(groq_service)
+        for tool in email_tools:
+            tool_registry.register(tool)
+        logger.info(f"Email tools registered: {len(email_tools)} tools")
         
         undo_service = UndoService()
         tool_executor = ToolExecutorService(tool_registry, undo_service=undo_service)
-        logger.info(f"Tool framework initialized with {len(core_tools) + len(finance_tools)} tools")
+        logger.info(f"Tool framework initialized with {len(core_tools) + len(finance_tools) + len(utility_tools) + len(email_tools)} tools")
 
         logger.info("Initializing NLP service (intent, sentiment, sarcasm/idiom)...")
         nlp_service = NLPService(groq_service)
@@ -3227,6 +3260,30 @@ async def get_proactive_insights():
     if not proactive_service:
         raise HTTPException(status_code=503, detail="Proactive service not initialized")
     return proactive_service.get_intelligence_snapshot()
+
+
+# ------------------------------------------------------------
+# Background Email/Calendar Checker
+# ------------------------------------------------------------
+@app.get("/debug/background-check/status", tags=["Debug"])
+async def get_background_check_status():
+    """Get background check service status."""
+    from app.services.background_check_service import get_background_check_service
+    bg = get_background_check_service()
+    if not bg:
+        return {"status": "not initialized"}
+    return bg.get_status()
+
+
+@app.post("/debug/background-check/trigger", tags=["Debug"])
+async def trigger_background_check():
+    """Manually trigger a background check."""
+    from app.services.background_check_service import get_background_check_service
+    bg = get_background_check_service()
+    if not bg:
+        raise HTTPException(status_code=503, detail="Background check not initialized")
+    result = bg.trigger_now()
+    return {"result": result}
 
 
 # ------------------------------------------------------------

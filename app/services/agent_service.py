@@ -205,6 +205,7 @@ class AgentService:
         user_request: str,
         planned_response: str,
         tool_results: list,
+        tool_history_context: str = "",
     ) -> str:
         """
         After tools have run, ask the LLM to produce a clean, conversational response.
@@ -228,6 +229,9 @@ class AgentService:
 
         results_block = "\n\n".join(context_lines) if context_lines else "No results."
 
+        # Add tool history context if available
+        history_section = f"\n\n{tool_history_context}" if tool_history_context else ""
+
         messages = [
             {
                 "role": "system",
@@ -235,6 +239,8 @@ class AgentService:
                     f"{JARVIS_SYSTEM_PROMPT}\n\n"
                     "You are Jarvis. You have just finished executing one or more tools on behalf of the user.\n"
                     "Your job now is to write a final, clean, conversational reply.\n\n"
+                    f"RECENT TOOL HISTORY:{history_section}\n\n"
+                    "CURRENT TOOL RESULTS:\n{results_block}\n\n"
                     "STRICT RULES:\n"
                     "- DO NOT paste raw memory entries, search result blobs, or tool outputs verbatim.\n"
                     "- DO NOT include JSON, markdown headers (####), or internal labels like '[memory]'.\n"
@@ -242,7 +248,8 @@ class AgentService:
                     "- If a tool found information, weave the key facts into your reply naturally.\n"
                     "- If a tool opened/created/wrote something, confirm it conversationally.\n"
                     "- If a tool failed, explain the problem simply and suggest what to try next.\n"
-                    "- Be concise — a few sentences is usually enough."
+                    "- Be concise — a few sentences is usually enough.\n"
+                    "- Use the TOOL HISTORY to reference what you've done in this conversation!"
                 ),
             },
             {
@@ -398,10 +405,14 @@ class AgentService:
         skills_context      = fut_skills.result()
         personality_context = fut_soul.result()
         nlp_insight_str     = fut_nlp.result() if fut_nlp else ""
-
-        logger.info("Agent prep completed in %.0fms (parallel)", (time.time() - t0) * 1000)
-
-        # ── BUILD STATE ──────────────────────────────────────────────────
+        
+        # Load tool history for LLM awareness
+        from app.services.tool_history_service import get_tool_history
+        tool_history_mgr = get_tool_history()
+        tool_history_mgr.load_from_disk(session_id)  # Load from disk if exists
+        tool_history_context = tool_history_mgr.format_for_llm(session_id)
+        
+        # Build initial state with tool history
         initial_state: AgentState = {
             "session_id": session_id,
             "user_request": user_request,
@@ -410,6 +421,8 @@ class AgentService:
             "personality_context": personality_context,
             "graph_context": "",
             "nlp_insight": nlp_insight_str,
+            "tool_history": tool_history_mgr.get_history(session_id),
+            "tool_history_context": tool_history_context,
             "next_node": fast_node or "",
             "command_to_run": "",
             "python_code": "",
@@ -426,6 +439,8 @@ class AgentService:
             "learned_skill": None,
             "notify_on_complete": notify_on_complete,
         }
+
+        logger.info("Agent prep completed in %.0fms (parallel)", (time.time() - t0) * 1000)
 
         self._push_activity(activity_queue, "routing", "Routing request…")
         logger.info(f"Invoking LangGraph with request: {user_request}")
@@ -548,11 +563,23 @@ class AgentService:
             
             final_state["tool_results"] = results
 
+            # Record tool executions to history for LLM awareness
+            from app.services.tool_history_service import get_tool_history
+            tool_history_mgr = get_tool_history()
+            for i, result in enumerate(results):
+                tool_name = result.get("tool_name", f"tool_{i}")
+                tool_params = tool_plan[i].get("parameters", {}) if i < len(tool_plan) else {}
+                tool_history_mgr.add_tool_execution(session_id, tool_name, tool_params, result)
+
             # Use the LLM to synthesize a clean response from tool results.
             # Never dump raw tool output directly into the user-facing message.
             self._push_activity(activity_queue, "synthesizing", "Synthesizing response…")
+            
+            # Get tool history for context
+            tool_history_context = tool_history_mgr.format_for_llm(session_id)
+            
             assistant_response = self._synthesize_final_response(
-                user_request, assistant_response, results
+                user_request, assistant_response, results, tool_history_context
             )
 
         # Handle Python code execution — always approved, no gates
@@ -634,7 +661,20 @@ class AgentService:
                 # We subtract the duplicate user message addition below if we use this fallback
                 nlp_ctx = final_state.get("nlp_insight", "")
                 graph_ctx = final_state.get("graph_context", "")
-                additional_context = "\n".join(filter(None, [nlp_ctx, graph_ctx]))
+                
+                # Get tool history for LLM awareness
+                tool_history_context = initial_state.get("tool_history_context", "")
+                
+                # Get proactive email/calendar context
+                proactive_context = ""
+                try:
+                    from app.services.proactive_service import get_proactive_service
+                    proactive = get_proactive_service()
+                    proactive_context = proactive.get_email_calendar_context()
+                except Exception as e:
+                    logger.debug(f"Proactive context failed: {e}")
+                
+                additional_context = "\n".join(filter(None, [nlp_ctx, graph_ctx, tool_history_context, proactive_context]))
                 assistant_response = self.chat_service.process_message(
                     session_id,
                     user_request,

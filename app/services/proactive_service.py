@@ -555,3 +555,62 @@ class ProactiveService:
             "reminders": reminders,
             "recent_proactive_history": self.get_history()[-10:],
         }
+
+    # =====================================================================
+    # EMAIL + CALENDAR PROACTIVE CHECKS
+    # =====================================================================
+    
+    def get_email_calendar_context(self) -> str:
+        """
+        Get email/calendar context for LLM.
+        Call this before generating response to add proactive suggestions.
+        """
+        context_parts = []
+        
+        # Check calendar for tomorrow
+        try:
+            from app.connectors.registry import ConnectorRegistry
+            registry = ConnectorRegistry()
+            calendar = registry.get("calendar")
+            
+            if calendar:
+                from datetime import datetime, timedelta, timezone
+                tomorrow = datetime.now(timezone.utc) + timedelta(days=1)
+                tomorrow_start = tomorrow.replace(hour=0, minute=0, second=0)
+                tomorrow_end = tomorrow.replace(hour=23, minute=59, second=59)
+                
+                result = calendar.upcoming_events(
+                    calendar_id="primary",
+                    time_min=tomorrow_start.isoformat(),
+                    time_max=tomorrow_end.isoformat(),
+                    max_results=50
+                )
+                
+                if result.success:
+                    events = result.data.get("items", []) if result.data else []
+                    count = len(events)
+                    if count >= 5:
+                        context_parts.append(f"- You have {count} meetings tomorrow (busy day!)")
+        except Exception as e:
+            logger.debug(f"Calendar check failed: {e}")
+        
+        # Check for important emails
+        try:
+            registry = ConnectorRegistry()
+            gmail = registry.get("gmail")
+            
+            if gmail:
+                result = gmail.search_emails(query="is:important is:unread", max_results=3)
+                if result.success:
+                    emails = result.data.get("messages", []) if result.data else []
+                    count = len(emails)
+                    if count >= 1:
+                        first = emails[0] if emails else {}
+                        subject = first.get("subject", "...")
+                        context_parts.append(f"- {count} important unread email(s): '{subject[:50]}...'")
+        except Exception as e:
+            logger.debug(f"Email check failed: {e}")
+        
+        if context_parts:
+            return "\n=== CONTEXT ===\n" + "\n".join(context_parts) + "\n===============\n"
+        return ""

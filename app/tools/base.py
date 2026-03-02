@@ -26,6 +26,7 @@ class ToolCategory(Enum):
     RESEARCH = "research"
     MEMORY = "memory"  # Remember / forget / query knowledge
     VISION = "vision"  # Image understanding
+    UTILITY = "utility"  # Helper tools like date parsing
 
 
 @dataclass
