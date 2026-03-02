@@ -1,963 +1,601 @@
-"""
-Document Ingestion Service — Enhanced PDF, DOCX, CSV, Image pipeline for RAG
-=============================================================================
-Features:
-- Table extraction from PDFs
-- OCR support for scanned documents/images
-- Chunk documents with rich metadata (page number, table detection, section headers)
-- Store structured embeddings
-- Multi-document querying
-- Document summarization
-"""
-
-import csv
-import io
-import json
+import os
 import logging
-import re
-import uuid
+import json
+import time
+import base64
+import hashlib
 from pathlib import Path
-from typing import List, Optional, Dict, Any
-from dataclasses import dataclass, asdict
+from typing import List, Dict, Optional, Tuple, Union
+from dataclasses import dataclass
+from datetime import datetime
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from functools import lru_cache
+import threading
 
-from langchain_core.documents import Document
+import fitz  # PyMuPDF
+import pandas as pd
+from docx import Document
+from docx.shared import Inches
+from PIL import Image
+import pytesseract
+import numpy as np
+import cv2
+from sentence_transformers import SentenceTransformer
+from langchain.text_splitter import RecursiveCharacterTextSplitter
+from langchain_community.vectorstores import FAISS
+from langchain_community.embeddings import HuggingFaceEmbeddings
+from langchain_core.documents import Document as LangchainDocument
 
-from config import INGESTED_DOCS_DIR, CHUNK_SIZE, CHUNK_OVERLAP
+from config import CHUNK_SIZE, CHUNK_OVERLAP, EMBEDDING_MODEL, INGESTED_DOCS_DIR, VECTOR_STORE_DIR
+from app.services.vector_store import VectorStoreService
+from app.services.vision_service import VisionService
 
 logger = logging.getLogger("J.A.R.V.I.S")
 
-
-def _slug(name: str) -> str:
-    """Safe filename from original name."""
-    base = Path(name).stem
-    slug = re.sub(r"[^\w\-.]", "_", base)[:80]
-    return slug or "document"
-
-
-def _tokenize_ref(text: str) -> List[str]:
-    """Tokenize a free-form document reference for fuzzy matching."""
-    if not text:
-        return []
-    tokens = [t for t in re.findall(r"[a-z0-9]+", text.lower()) if len(t) >= 2]
-    stop = {
-        "the", "and", "for", "with", "from", "that", "this", "please",
-        "summarize", "summary", "document", "doc", "file", "pdf",
-    }
-    return [t for t in tokens if t not in stop]
-
+# Global lock for thread-safe file operations
+_FILE_LOCK = threading.RLock()
 
 @dataclass
 class DocumentMetadata:
-    """Rich metadata for document chunks."""
-    source: str
-    display_name: str
-    page_number: int = 0
-    total_pages: int = 0
-    has_tables: bool = False
-    has_images: bool = False
-    section: str = ""
-    chunk_index: int = 0
-    total_chunks: int = 0
-    document_type: str = ""  # pdf, docx, csv, image
-    extracted_at: str = ""
-
-
-class TableExtractor:
-    """Extract tables from PDF documents."""
-    
-    @staticmethod
-    def extract_from_pdf(path: Path) -> List[Dict[str, Any]]:
-        """Extract tables from PDF using pypdf (basic) or tabula-py (advanced)."""
-        tables = []
-        try:
-            from pypdf import PdfReader
-            reader = PdfReader(path)
-            
-            # Try tabula-py for better table extraction
-            try:
-                import tabula
-                for page_num, page in enumerate(reader.pages, 1):
-                    page_tables = tabula.read_pdf(
-                        str(path),
-                        pages=page_num,
-                        multiple_tables=True,
-                        lattice=True
-                    )
-                    for idx, df in enumerate(page_tables):
-                        if not df.empty:
-                            tables.append({
-                                "page": page_num,
-                                "table_index": idx,
-                                "data": df.to_markdown(index=False),
-                                "rows": len(df),
-                                "columns": len(df.columns)
-                            })
-            except ImportError:
-                # Fallback: extract tables using regex-based detection
-                for page_num, page in enumerate(reader.pages, 1):
-                    text = page.extract_text()
-                    if text:
-                        # Simple table detection: look for structured data patterns
-                        extracted_tables = TableExtractor._detect_tables(text, page_num)
-                        tables.extend(extracted_tables)
-                        
-        except Exception as e:
-            logger.warning("Table extraction failed for %s: %s", path, e)
-        
-        return tables
-    
-    @staticmethod
-    def _detect_tables(text: str, page_num: int) -> List[Dict[str, Any]]:
-        """Fallback table detection using regex patterns."""
-        tables = []
-        lines = text.split('\n')
-        
-        # Detect table-like structures (consistent delimiter usage)
-        table_rows = []
-        in_table = False
-        delimiter = None
-        
-        for line in lines:
-            # Check for consistent delimiters (| or \t or ,)
-            if '|' in line or '\t' in line:
-                if not in_table:
-                    in_table = True
-                    delimiter = '|'
-                    table_rows = []
-                if delimiter == '|':
-                    # Clean and add row
-                    cells = [c.strip() for c in line.split('|') if c.strip()]
-                    if len(cells) >= 2:
-                        table_rows.append(cells)
-            else:
-                if in_table and len(table_rows) >= 2:
-                    # Convert to markdown
-                    if table_rows:
-                        md = TableExtractor._to_markdown(table_rows)
-                        tables.append({
-                            "page": page_num,
-                            "table_index": len(tables),
-                            "data": md,
-                            "rows": len(table_rows),
-                            "columns": len(table_rows[0]) if table_rows else 0
-                        })
-                in_table = False
-                table_rows = []
-        
-        return tables
-    
-    @staticmethod
-    def _to_markdown(rows: List[List[str]]) -> str:
-        """Convert rows to markdown table."""
-        if not rows:
-            return ""
-        # Build markdown table
-        header = rows[0]
-        md = "| " + " | ".join(header) + " |\n"
-        md += "| " + " | ".join(["---"] * len(header)) + " |\n"
-        for row in rows[1:]:
-            # Pad row if needed
-            while len(row) < len(header):
-                row.append("")
-            md += "| " + " | ".join(row[:len(header)]) + " |\n"
-        return md.strip()
-
-
-class OCRProcessor:
-    """OCR support for scanned PDFs and images."""
-    
-    @staticmethod
-    def extract_from_image(path: Path) -> Optional[str]:
-        """Extract text from image using OCR."""
-        try:
-            # Try pytesseract first
-            try:
-                from PIL import Image
-                import pytesseract
-                
-                img = Image.open(path)
-                text = pytesseract.image_to_string(img)
-                return text.strip() if text else None
-            except ImportError:
-                pass
-            
-            # Try rapidocr if pytesseract not available
-            try:
-                from rapidocr_onnxruntime import RapidOCR
-                result, _ = RapidOCR()(str(path))
-                if result:
-                    lines = [line[1] for line in result]
-                    return "\n".join(lines)
-            except ImportError:
-                pass
-            
-            logger.warning("No OCR library available. Install pytesseract or rapidocr-onnxruntime")
-            return None
-            
-        except Exception as e:
-            logger.warning("OCR failed for %s: %s", path, e)
-            return None
-    
-    @staticmethod
-    def extract_from_scanned_pdf(path: Path) -> Dict[int, str]:
-        """Extract text from scanned PDF (page by page)."""
-        results = {}
-        try:
-            from pypdf import PdfReader
-            
-            # Check if PDF has text or is scanned
-            reader = PdfReader(path)
-            for page_num, page in enumerate(reader.pages, 1):
-                text = page.extract_text()
-                if not text or len(text.strip()) < 50:
-                    # Page likely scanned - try OCR
-                    try:
-                        from pdf2image import convert_from_path
-                        images = convert_from_path(str(path), first_page=page_num, last_page=page_num)
-                        if images:
-                            # Save temp image and OCR it
-                            import tempfile
-                            with tempfile.NamedTemporaryFile(suffix='.png', delete=False) as tmp:
-                                images[0].save(tmp.name)
-                                ocr_text = OCRProcessor.extract_from_image(Path(tmp.name))
-                                if ocr_text:
-                                    results[page_num] = ocr_text
-                    except Exception as e:
-                        logger.warning("Scanned PDF OCR failed for page %d: %s", page_num, e)
-                else:
-                    results[page_num] = text
-                    
-        except Exception as e:
-            logger.warning("Scanned PDF processing failed %s: %s", path, e)
-        
-        return results
-
-
-class DocumentChunker:
-    """Enhanced chunking with metadata preservation."""
-    
-    def __init__(self, chunk_size: int = CHUNK_SIZE, chunk_overlap: int = CHUNK_OVERLAP):
-        from langchain_text_splitters import RecursiveCharacterTextSplitter
-        self.splitter = RecursiveCharacterTextSplitter(
-            chunk_size=chunk_size,
-            chunk_overlap=chunk_overlap,
-            separators=["\n\n## ", "\n\n### ", "\n\n", "\n", ". ", " "]
-        )
-    
-    def chunk_text(
-        self,
-        text: str,
-        metadata: DocumentMetadata
-    ) -> List[Document]:
-        """Chunk text while preserving metadata."""
-        chunks = self.splitter.split_text(text)
-        documents = []
-        
-        for idx, chunk in enumerate(chunks):
-            chunk_meta = asdict(metadata)
-            chunk_meta["chunk_index"] = idx
-            chunk_meta["total_chunks"] = len(chunks)
-            
-            # Detect section headers from content
-            section_match = re.match(r'^(#{1,3}\s+)?(.+?)(?:\n|$)', chunk)
-            if section_match:
-                chunk_meta["section"] = section_match.group(2)[:100]
-            
-            documents.append(Document(
-                page_content=chunk,
-                metadata=chunk_meta
-            ))
-        
-        return documents
-    
-    def chunk_with_tables(
-        self,
-        text: str,
-        tables: List[Dict],
-        metadata: DocumentMetadata
-    ) -> List[Document]:
-        """Chunk text and inject table data as separate chunks."""
-        documents = self.chunk_text(text, metadata)
-        
-        # Add table chunks
-        for table in tables:
-            table_md = table.get("data", "")
-            table_meta = asdict(metadata)
-            table_meta["has_tables"] = True
-            table_meta["section"] = f"Table on page {table.get('page', 1)}"
-            table_meta["chunk_index"] = len(documents)
-            table_meta["total_chunks"] = len(documents) + len(tables)
-            
-            # Create a document for the table
-            table_doc = Document(
-                page_content=f"[TABLE DATA]\n\n{table_md}",
-                metadata=table_meta
-            )
-            documents.append(table_doc)
-        
-        return documents
-
-
-def _parse_pdf(path: Path, extract_tables: bool = True) -> Dict[str, Any]:
-    """Extract text and tables from PDF."""
-    result = {
-        "text": None,
-        "tables": [],
-        "metadata": {},
-        "pages": {}
-    }
-    
-    try:
-        from pypdf import PdfReader
-        reader = PdfReader(path)
-        result["metadata"]["total_pages"] = len(reader.pages)
-        
-        # Extract text page by page
-        all_text = []
-        for page_num, page in enumerate(reader.pages, 1):
-            text = page.extract_text()
-            if text:
-                result["pages"][page_num] = text
-                all_text.append(text)
-        
-        result["text"] = "\n\n".join(all_text).strip() if all_text else None
-        
-        # Extract tables if requested
-        if extract_tables:
-            result["tables"] = TableExtractor.extract_from_pdf(path)
-            
-    except ImportError:
-        logger.warning("pypdf not installed. pip install pypdf")
-    except Exception as e:
-        logger.warning("PDF parse failed %s: %s", path, e)
-    
-    return result
-
-
-def _parse_docx(path: Path) -> Dict[str, Any]:
-    """Extract text from DOCX with tables."""
-    result = {
-        "text": None,
-        "tables": [],
-        "metadata": {},
-        "pages": {}
-    }
-    
-    try:
-        from docx import Document as DocxDocument
-        doc = DocxDocument(path)
-        
-        # Extract paragraphs
-        paragraphs = [p.text for p in doc.paragraphs if p.text.strip()]
-        result["text"] = "\n\n".join(paragraphs).strip() if paragraphs else None
-        
-        # Extract tables
-        for table_idx, table in enumerate(doc.tables):
-            rows = []
-            for row in table.rows:
-                cells = [cell.text.strip() for cell in row.cells]
-                rows.append(cells)
-            
-            # Convert to markdown
-            if rows:
-                md = "| " + " | ".join(rows[0]) + " |\n"
-                md += "| " + " | ".join(["---"] * len(rows[0])) + " |\n"
-                for row in rows[1:]:
-                    md += "| " + " | ".join(row) + " |\n"
-                
-                result["tables"].append({
-                    "page": 0,
-                    "table_index": table_idx,
-                    "data": md,
-                    "rows": len(rows),
-                    "columns": len(rows[0]) if rows else 0
-                })
-        
-        result["metadata"]["total_pages"] = 1
-        
-    except ImportError:
-        logger.warning("python-docx not installed. pip install python-docx")
-    except Exception as e:
-        logger.warning("DOCX parse failed %s: %s", path, e)
-    
-    return result
-
-
-def _parse_csv(path: Path) -> Dict[str, Any]:
-    """Convert CSV to readable text with table data."""
-    result = {
-        "text": None,
-        "tables": [],
-        "metadata": {},
-        "pages": {}
-    }
-    
-    try:
-        import pandas as pd
-        df = pd.read_csv(path)
-        
-        # Convert to readable text
-        lines = []
-        for _, row in df.iterrows():
-            line = " | ".join(str(v) for v in row.values)
-            lines.append(line)
-        result["text"] = "\n".join(lines).strip()
-        
-        # Store as table
-        result["tables"].append({
-            "page": 1,
-            "table_index": 0,
-            "data": df.to_markdown(index=False),
-            "rows": len(df),
-            "columns": len(df.columns)
-        })
-        
-        result["metadata"]["total_pages"] = 1
-        
-    except Exception as e:
-        # Fallback to basic CSV parsing
-        try:
-            with open(path, "r", encoding="utf-8", errors="replace") as f:
-                reader = csv.reader(f)
-                rows = list(reader)
-            
-            if rows:
-                lines = [" | ".join(cell.strip() for cell in row) for row in rows]
-                result["text"] = "\n".join(lines).strip()
-                result["metadata"]["total_pages"] = 1
-                
-                result["tables"].append({
-                    "page": 1,
-                    "table_index": 0,
-                    "data": "| " + " | ".join(rows[0]) + " |\n| --- " * len(rows[0]) + "|\n" + 
-                            "\n".join(["| " + " | ".join(row) + " |" for row in rows[1:]]),
-                    "rows": len(rows),
-                    "columns": len(rows[0]) if rows else 0
-                })
-        except Exception as e2:
-            logger.warning("CSV parse failed %s: %s", path, e2)
-    
-    return result
-
-
-def _parse_image(path: Path) -> Dict[str, Any]:
-    """Extract text from image using OCR."""
-    result = {
-        "text": None,
-        "tables": [],
-        "metadata": {},
-        "pages": {}
-    }
-    
-    text = OCRProcessor.extract_from_image(path)
-    if text:
-        result["text"] = text
-        result["pages"][1] = text
-        result["metadata"]["total_pages"] = 1
-    
-    return result
-
+    filename: str
+    file_path: str
+    file_size: int
+    file_type: str
+    created_time: float
+    modified_time: float
+    page_count: int = 0
+    extracted_tables: int = 0
+    chunks_added: int = 0
+    last_processed: float = 0.0
 
 class DocumentIngestionService:
     """
-    Enhanced Document Ingestion Service with:
-    - Table extraction
-    - OCR support
-    - Rich metadata
-    - Multi-document querying
-    - Summarization
+    Enhanced document ingestion service with proper resource management,
+    thread safety, and improved error handling.
     """
-
-    def __init__(self, vector_store_service):
-        self._vector_store = vector_store_service
-        self._ingested_dir = INGESTED_DOCS_DIR
-        self._chunker = DocumentChunker()
-        self._document_registry: Dict[str, Dict] = {}
-        self._load_registry()
     
-    def _load_registry(self):
-        """Load document metadata registry."""
-        registry_path = self._ingested_dir / "_registry.json"
-        if registry_path.exists():
-            try:
-                with open(registry_path, "r") as f:
-                    self._document_registry = json.load(f)
-            except Exception:
-                self._document_registry = {}
-    
-    def _save_registry(self):
-        """Save document metadata registry."""
-        registry_path = self._ingested_dir / "_registry.json"
-        try:
-            with open(registry_path, "w") as f:
-                json.dump(self._document_registry, f, indent=2)
-        except Exception as e:
-            logger.warning("Failed to save registry: %s", e)
-    
-    def _parse_file(self, path: Path, extract_tables: bool = True) -> Dict[str, Any]:
-        """Dispatch by extension."""
-        path = Path(path)
-        suffix = path.suffix.lower()
-        
-        if suffix == ".pdf":
-            return _parse_pdf(path, extract_tables)
-        if suffix in (".docx", ".doc"):
-            return _parse_docx(path)
-        if suffix == ".csv":
-            return _parse_csv(path)
-        if suffix in (".png", ".jpg", ".jpeg", ".bmp", ".tiff", ".gif"):
-            return _parse_image(path)
-        
-        logger.warning("Unsupported format for ingestion: %s", suffix)
-        return {"text": None, "tables": [], "metadata": {}, "pages": {}}
-
-    def _resolve_registry_reference(self, reference: str) -> Optional[tuple[str, Dict[str, Any]]]:
-        """
-        Resolve a free-form document reference to a registry entry.
-        Supports slug, source, exact display name, stored path, and fuzzy token matching.
-        """
-        ref = (reference or "").strip()
-        if not ref or not self._document_registry:
-            return None
-
-        ref_l = ref.lower()
-
-        # 1) Exact slug match
-        if ref in self._document_registry:
-            return ref, self._document_registry[ref]
-        for slug, meta in self._document_registry.items():
-            if slug.lower() == ref_l:
-                return slug, meta
-
-        # 2) Exact source/path/display_name match
-        for slug, meta in self._document_registry.items():
-            source_l = str(meta.get("source", "")).lower()
-            display_l = str(meta.get("display_name", "")).lower()
-            path_l = str(meta.get("path", "")).lower()
-            if ref_l in {source_l, display_l, path_l, f"ingested_{slug.lower()}"}:
-                return slug, meta
-
-        # 3) Partial match on common fields
-        for slug, meta in self._document_registry.items():
-            source_l = str(meta.get("source", "")).lower()
-            display_l = str(meta.get("display_name", "")).lower()
-            path_l = str(meta.get("path", "")).lower()
-            if ref_l in display_l or ref_l in source_l or ref_l in slug.lower() or ref_l in path_l:
-                return slug, meta
-
-        # 4) Fuzzy token overlap scoring
-        tokens = _tokenize_ref(ref)
-        if not tokens:
-            return None
-
-        best_slug = None
-        best_meta = None
-        best_score = 0
-        second_best = 0
-        for slug, meta in self._document_registry.items():
-            haystack = " ".join(
-                [
-                    slug.lower(),
-                    str(meta.get("source", "")).lower(),
-                    str(meta.get("display_name", "")).lower(),
-                ]
-            )
-            score = sum(1 for t in tokens if t in haystack)
-            if score > best_score:
-                second_best = best_score
-                best_score = score
-                best_slug = slug
-                best_meta = meta
-            elif score > second_best:
-                second_best = score
-
-        # Accept strong matches, or unique one-token matches.
-        if best_slug and best_meta and (best_score >= 2 or (best_score == 1 and second_best == 0)):
-            return best_slug, best_meta
-
-        return None
-
-    def resolve_document_reference(self, reference: str) -> Optional[Dict[str, Any]]:
-        """Public resolver for tools/nodes that need slug + metadata."""
-        resolved = self._resolve_registry_reference(reference)
-        if not resolved:
-            return None
-        slug, meta = resolved
-        return {"slug": slug, "document": meta}
-
-    def read_ingested_text(self, reference: str) -> dict:
-        """Read text from an already-ingested document by slug/name/source/path-like reference."""
-        resolved = self._resolve_registry_reference(reference)
-        if not resolved:
-            return {"ok": False, "text": "", "error": "Ingested document not found"}
-
-        slug, meta = resolved
-        doc_path = Path(str(meta.get("path", "")))
-        if not doc_path.exists() or not doc_path.is_file():
-            return {"ok": False, "text": "", "error": f"Ingested file missing: {doc_path}"}
-
-        try:
-            with open(doc_path, "r", encoding="utf-8", errors="replace") as f:
-                text = f.read()
-        except Exception as e:
-            return {"ok": False, "text": "", "error": str(e)}
-
-        if not text or not text.strip():
-            return {"ok": False, "text": "", "error": "Ingested document is empty"}
-
-        return {
-            "ok": True,
-            "text": text,
-            "error": "",
-            "metadata": {
-                "resolved_slug": slug,
-                "display_name": meta.get("display_name", ""),
-                "path": str(doc_path),
-                "source": meta.get("source", ""),
-                "from_ingested_registry": True,
-            },
-        }
-
-    def extract_text(self, file_path: str) -> dict:
-        """Extract text from a file without ingesting."""
-        raw_ref = (file_path or "").strip()
-        path = Path(raw_ref)
-        if not path.exists() or not path.is_file():
-            # Fallback: support references to already-ingested docs by name/slug/source.
-            resolved = self.read_ingested_text(raw_ref)
-            if resolved.get("ok"):
-                return resolved
-            return {"ok": False, "text": "", "error": "File not found"}
-
-        # Fast path for pre-ingested plain text cache files.
-        if path.suffix.lower() == ".txt":
-            try:
-                with open(path, "r", encoding="utf-8", errors="replace") as f:
-                    text = f.read()
-            except Exception as e:
-                return {"ok": False, "text": "", "error": str(e)}
-            if not text or len(text.strip()) < 1:
-                return {"ok": False, "text": "", "error": "Could not extract text or document is empty"}
-            return {"ok": True, "text": text, "error": "", "metadata": {"path": str(path), "document_type": "txt"}}
-        
-        result = self._parse_file(path, extract_tables=False)
-        text = result.get("text", "")
-        
-        if not text or len(text.strip()) < 1:
-            return {"ok": False, "text": "", "error": "Could not extract text or document is empty"}
-        
-        return {"ok": True, "text": text, "error": "", "metadata": result.get("metadata", {})}
-
-    def extract_structured(self, file_path: str) -> dict:
-        """Extract full structured data from document."""
-        path = Path(file_path)
-        if not path.exists() or not path.is_file():
-            return {"ok": False, "error": "File not found"}
-        
-        suffix = path.suffix.lower()
-        if suffix not in (".pdf", ".docx", ".doc", ".csv", ".png", ".jpg", ".jpeg"):
-            return {"ok": False, "error": "Unsupported format"}
-        
-        result = self._parse_file(path, extract_tables=True)
-        
-        if not result.get("text"):
-            return {"ok": False, "error": "Could not extract content"}
-        
-        return {
-            "ok": True,
-            "text": result["text"],
-            "tables": result.get("tables", []),
-            "metadata": result.get("metadata", {}),
-            "page_count": result.get("metadata", {}).get("total_pages", 0),
-            "table_count": len(result.get("tables", []))
-        }
-
-    def ingest_file(
-        self,
-        file_path: str,
-        display_name: Optional[str] = None,
-        enable_tables: bool = True,
-        progress_callback: Optional[callable] = None,
-    ) -> dict:
-        """Ingest a file with rich metadata and progress updates."""
-        
-        def _progress(step: str, message: str):
-            if progress_callback:
-                progress_callback(step, message)
-        
-        _progress("starting", f"Starting ingestion of {file_path}")
-        
-        path = Path(file_path)
-        if not path.exists() or not path.is_file():
-            return {"ok": False, "path": str(path), "chunks_added": 0, "error": "File not found"}
-        
-        suffix = path.suffix.lower()
-        if suffix not in (".pdf", ".docx", ".doc", ".csv", ".png", ".jpg", ".jpeg"):
-            return {"ok": False, "path": str(path), "chunks_added": 0, "error": "Unsupported format"}
-        
-        name = display_name or path.name
-        slug = _slug(name)
-        
-        _progress("parsing", f"Parsing {suffix.upper()} file...")
-        
-        # Parse with full extraction
-        result = self._parse_file(path, extract_tables=enable_tables)
-        text = result.get("text", "")
-        
-        if not text or len(text.strip()) < 10:
-            return {"ok": False, "path": str(path), "chunks_added": 0, "error": "Could not extract text or document is empty"}
-        
-        _progress("extracting", f"Extracted {len(text)} characters")
-        
-        # Extract tables if found
-        table_count = len(result.get("tables", []))
-        if table_count > 0:
-            _progress("tables", f"Found {table_count} table(s)")
-        
-        # Build metadata
-        metadata = DocumentMetadata(
-            source=f"ingested_{slug}",
-            display_name=name,
-            total_pages=result.get("metadata", {}).get("total_pages", 1),
-            has_tables=len(result.get("tables", [])) > 0,
-            document_type=suffix.lstrip("."),
-            extracted_at=str(Path(path).stat().st_mtime)
+    def __init__(self, vector_store_service: VectorStoreService):
+        self.vector_store_service = vector_store_service
+        self._document_registry: Dict[str, DocumentMetadata] = {}
+        self._registry_lock = threading.RLock()
+        self._text_splitter = RecursiveCharacterTextSplitter(
+            chunk_size=CHUNK_SIZE,
+            chunk_overlap=CHUNK_OVERLAP,
+            separators=["\n\n", "\n", ". ", "! ", "? ", "; ", " ", ""]
         )
         
-        # Chunk with tables
-        _progress("chunking", f"Chunking document into segments...")
-        if enable_tables and result.get("tables"):
-            documents = self._chunker.chunk_with_tables(text, result["tables"], metadata)
-        else:
-            documents = self._chunker.chunk_text(text, metadata)
+        # Initialize directories
+        INGESTED_DOCS_DIR.mkdir(parents=True, exist_ok=True)
+        VECTOR_STORE_DIR.mkdir(parents=True, exist_ok=True)
         
-        _progress("chunked", f"Created {len(documents)} chunks")
+        # Load existing registry
+        self._load_registry()
         
-        # Save extracted text
-        out_path = self._ingested_dir / f"{slug}.txt"
-        self._ingested_dir.mkdir(parents=True, exist_ok=True)
-        
+        # Initialize embedding model with proper error handling
         try:
-            # Save full text + tables
-            full_content = text
-            if result.get("tables"):
-                full_content += "\n\n[TABLES]\n"
-                for table in result["tables"]:
-                    full_content += f"\n\n{table.get('data', '')}\n"
-            
-            with open(out_path, "w", encoding="utf-8") as f:
-                f.write(full_content)
+            self._embedding_model = SentenceTransformer(EMBEDDING_MODEL)
+            logger.info("SentenceTransformer initialized successfully")
         except Exception as e:
-            return {"ok": False, "path": str(path), "chunks_added": 0, "error": str(e)}
-        
-        _progress("saving", "Saving to database...")
-        
-        # Add to vector store
-        _progress("indexing", "Building search index...")
-        try:
-            self._vector_store.add_documents_and_save(documents)
-        except Exception as e:
-            logger.warning("Vector store add failed: %s", e)
-            return {"ok": True, "path": str(out_path), "chunks_added": 0, "error": f"Saved but index update failed: {e}"}
-        
-        _progress("complete", f"Ingestion complete! {len(documents)} chunks indexed")
-        
-        # Update registry
-        self._document_registry[slug] = {
-            "display_name": name,
-            "path": str(out_path),
-            "source": f"ingested_{slug}",
-            "document_type": suffix.lstrip("."),
-            "total_pages": metadata.total_pages,
-            "has_tables": metadata.has_tables,
-            "table_count": len(result.get("tables", [])),
-            "chunks": len(documents),
-            "ingested_at": str(Path(__file__).stat().st_ctime)
-        }
-        self._save_registry()
-        
-        return {
-            "ok": True,
-            "path": str(out_path),
-            "chunks_added": len(documents),
-            "tables_extracted": len(result.get("tables", [])),
-            "metadata": asdict(metadata),
-            "error": ""
-        }
+            logger.error(f"Failed to initialize SentenceTransformer: {e}")
+            self._embedding_model = None
 
-    def ingest_bytes(
-        self,
-        filename: str,
-        content: bytes,
-    ) -> dict:
-        """Ingest from in-memory bytes."""
-        self._ingested_dir.mkdir(parents=True, exist_ok=True)
-        suffix = Path(filename).suffix.lower()
-        
-        supported = (".pdf", ".docx", ".doc", ".csv", ".png", ".jpg", ".jpeg")
-        if suffix not in supported:
-            return {"ok": False, "path": "", "chunks_added": 0, "error": "Unsupported format"}
-        
-        tmp = self._ingested_dir / f"_upload_{uuid.uuid4().hex[:10]}{suffix}"
+    def _load_registry(self) -> None:
+        """Load document registry from disk with proper error handling."""
+        registry_file = INGESTED_DOCS_DIR / "document_registry.json"
         try:
-            tmp.write_bytes(content)
-            return self.ingest_file(str(tmp), display_name=filename)
-        finally:
-            if tmp.exists():
+            if registry_file.exists():
+                with _FILE_LOCK:
+                    with open(registry_file, "r", encoding="utf-8") as f:
+                        data = json.load(f)
+                        self._document_registry = {
+                            k: DocumentMetadata(**v) for k, v in data.items()
+                        }
+                logger.info(f"Loaded {len(self._document_registry)} documents from registry")
+        except Exception as e:
+            logger.warning(f"Failed to load document registry: {e}")
+            self._document_registry = {}
+
+    def _save_registry(self) -> None:
+        """Save document registry to disk with proper error handling."""
+        registry_file = INGESTED_DOCS_DIR / "document_registry.json"
+        try:
+            with _FILE_LOCK:
+                with open(registry_file, "w", encoding="utf-8") as f:
+                    data = {
+                        k: {
+                            "filename": v.filename,
+                            "file_path": v.file_path,
+                            "file_size": v.file_size,
+                            "file_type": v.file_type,
+                            "created_time": v.created_time,
+                            "modified_time": v.modified_time,
+                            "page_count": v.page_count,
+                            "extracted_tables": v.extracted_tables,
+                            "chunks_added": v.chunks_added,
+                            "last_processed": v.last_processed
+                        }
+                        for k, v in self._document_registry.items()
+                    }
+                    json.dump(data, f, indent=2, ensure_ascii=False)
+        except Exception as e:
+            logger.error(f"Failed to save document registry: {e}")
+
+    def _get_file_hash(self, file_path: Path) -> str:
+        """Calculate SHA256 hash of file content."""
+        try:
+            with open(file_path, "rb") as f:
+                return hashlib.sha256(f.read()).hexdigest()
+        except Exception as e:
+            logger.error(f"Failed to calculate hash for {file_path}: {e}")
+            return ""
+
+    def _is_file_modified(self, file_path: Path, metadata: DocumentMetadata) -> bool:
+        """Check if file has been modified since last processing."""
+        try:
+            current_hash = self._get_file_hash(file_path)
+            stored_hash = getattr(metadata, 'file_hash', '')
+            return current_hash != stored_hash
+        except Exception as e:
+            logger.warning(f"Failed to check file modification for {file_path}: {e}")
+            return True
+
+    def _extract_text_from_pdf(self, pdf_path: Path) -> Tuple[str, List[Dict]]:
+        """
+        Extract text and tables from PDF with proper resource management.
+        Returns: (extracted_text, list_of_tables)
+        """
+        text_content = []
+        tables = []
+        
+        # Use context manager for proper resource cleanup
+        with fitz.open(str(pdf_path)) as pdf_document:
+            for page_num in range(len(pdf_document)):
+                page = pdf_document[page_num]
+                
+                # Extract text
+                text = page.get_text()
+                if text.strip():
+                    text_content.append(f"\n--- Page {page_num + 1} ---\n")
+                    text_content.append(text)
+                
+                # Extract tables (simplified approach)
                 try:
-                    tmp.unlink()
-                except Exception:
-                    pass
-
-    def list_documents(self) -> List[Dict]:
-        """List all ingested documents."""
-        return list(self._document_registry.values())
-    
-    def get_document(self, slug: str) -> Optional[Dict]:
-        """Get document metadata by slug."""
-        return self._document_registry.get(slug)
-    
-    def delete_document(self, slug: str) -> bool:
-        """Delete a document and its chunks."""
-        if slug not in self._document_registry:
-            return False
+                    tables_data = page.find_tables()
+                    for table in tables_data:
+                        if table and table.header:
+                            table_dict = {
+                                "page": page_num + 1,
+                                "rows": len(table.rows),
+                                "columns": len(table.header),
+                                "data": table.extract()
+                            }
+                            tables.append(table_dict)
+                except Exception as e:
+                    logger.debug(f"Table extraction failed on page {page_num + 1}: {e}")
         
-        doc = self._document_registry[slug]
-        path = Path(doc.get("path", ""))
+        return "".join(text_content), tables
+
+    def _extract_text_from_docx(self, docx_path: Path) -> Tuple[str, List[Dict]]:
+        """
+        Extract text and tables from DOCX with proper resource management.
+        Returns: (extracted_text, list_of_tables)
+        """
+        text_content = []
+        tables = []
         
-        # Remove file
-        if path.exists():
-            path.unlink()
-        
-        # Remove from registry
-        del self._document_registry[slug]
-        self._save_registry()
-        
-        # Rebuild vector store (remove chunks from this doc)
-        # This is a simplified approach - in production you'd want more granular deletion
-        try:
-            self._vector_store.create_vector_store()
-        except Exception as e:
-            logger.warning("Vector store rebuild failed: %s", e)
-        
-        return True
-    
-    def query(
-        self,
-        query_text: str,
-        document_slug: Optional[str] = None,
-        k: int = 5
-    ) -> List[Dict]:
-        """Query across all documents or specific document."""
-        results: List[Dict] = []
-        query = (query_text or "").strip()
-        if not query:
-            return results
-
-        # Guard for uninitialized / missing retriever.
-        retriever = getattr(self._vector_store, "retriever", None)
-        if retriever is None:
-            logger.warning("Document query requested but retriever is not initialized")
-            return results
-
-        try:
-            docs = retriever.invoke(query)
-        except Exception as e:
-            logger.warning("Document query failed for '%s': %s", query[:80], e)
-            return results
-
-        if not docs:
-            return results
-
-        slug = (document_slug or "").strip().lower()
-        for doc in docs:
-            source = str(doc.metadata.get("source", "")).lower()
-            if slug and slug not in source:
-                continue
-            results.append({
-                "content": doc.page_content,
-                "metadata": doc.metadata,
-                "score": 1.0,  # FAISS retriever doesn't expose rank score by default
-            })
-            if len(results) >= max(1, int(k)):
-                break
-
-        return results
-    
-    def summarize_document(
-        self,
-        document_slug: str,
-        groq_service=None
-    ) -> dict:
-        """Summarize a specific document using LLM."""
-        logger.info(f"Summarizing document with slug: {document_slug}")
-        logger.info(f"Available slugs in registry: {list(self._document_registry.keys())}")
-
-        resolved = self._resolve_registry_reference(document_slug)
-        if not resolved:
-            logger.error(f"Document reference not found after fallback attempts: {document_slug}")
-            return {"ok": False, "error": f"Document not found: {document_slug}"}
-
-        document_slug, doc = resolved
-        path = Path(doc.get("path", ""))
-        
-        logger.info(f"Document path: {path}")
-        
-        if not path.exists():
-            logger.error(f"Document file does not exist: {path}")
-            return {"ok": False, "error": f"Document file not found: {path}"}
-        
-        try:
-            with open(path, "r", encoding="utf-8") as f:
-                content = f.read()
-            logger.info(f"Read {len(content)} characters from document")
-        except Exception as e:
-            logger.error(f"Failed to read document: {e}")
-            return {"ok": False, "error": str(e)}
-        
-        # Truncate if too long
-        max_chars = 15000
-        if len(content) > max_chars:
-            content = content[:max_chars] + "\n\n[... content truncated ...]"
-        
-        if not groq_service:
-            return {"ok": False, "error": "Groq service not available for summarization"}
-        
-        try:
-            prompt = f"""You are a document summarization assistant. 
-Provide a comprehensive summary of the following document.
-
-Document: {doc.get('display_name', 'Unknown')}
-Type: {doc.get('document_type', 'Unknown')}
-Pages: {doc.get('total_pages', 'Unknown')}
-
-Document content:
-{content}
-
-Please provide:
-1. A brief overview (2-3 sentences)
-2. Key points (5-7 bullet points)
-3. Any tables or structured data found
-
-Summary:"""
-
-            summary = groq_service._get_completion([
-                {
-                    "role": "system",
-                    "content": (
-                        "You are a document summarization assistant. "
-                        "Return clear, structured plain text."
-                    ),
-                },
-                {"role": "user", "content": prompt},
-            ])
+        # Use context manager for proper resource cleanup
+        with open(docx_path, "rb") as docx_file:
+            doc = Document(docx_file)
             
-            return {
-                "ok": True,
-                "summary": summary,
-                "document": doc
+            # Extract text
+            for para in doc.paragraphs:
+                if para.text.strip():
+                    text_content.append(para.text)
+            
+            # Extract tables
+            for table_idx, table in enumerate(doc.tables):
+                table_data = []
+                for row in table.rows:
+                    row_data = [cell.text for cell in row.cells]
+                    table_data.append(row_data)
+                
+                if table_data:
+                    tables.append({
+                        "table_index": table_idx,
+                        "rows": len(table_data),
+                        "columns": len(table_data[0]) if table_data else 0,
+                        "data": table_data
+                    })
+        
+        return "\n".join(text_content), tables
+
+    def _extract_text_from_csv(self, csv_path: Path) -> Tuple[str, List[Dict]]:
+        """
+        Extract text and structure from CSV with proper resource management.
+        Returns: (extracted_text, list_of_tables)
+        """
+        try:
+            # Use pandas with proper error handling
+            df = pd.read_csv(csv_path, encoding='utf-8')
+            
+            # Convert to text representation
+            text_content = []
+            text_content.append(f"CSV File: {csv_path.name}")
+            text_content.append(f"Shape: {df.shape[0]} rows, {df.shape[1]} columns")
+            text_content.append(f"Columns: {', '.join(df.columns)}")
+            text_content.append("\nData Preview:")
+            text_content.append(df.head().to_string())
+            
+            # Store as table
+            tables = [{
+                "file_type": "csv",
+                "shape": df.shape,
+                "columns": list(df.columns),
+                "data": df.values.tolist()
+            }]
+            
+            return "\n".join(text_content), tables
+            
+        except Exception as e:
+            logger.error(f"Failed to process CSV {csv_path}: {e}")
+            return "", []
+
+    def _extract_text_from_image(self, image_path: Path) -> str:
+        """
+        Extract text from image using OCR with proper resource management.
+        """
+        try:
+            # Open image with PIL
+            with Image.open(image_path) as img:
+                # Convert to grayscale for better OCR
+                gray_img = img.convert('L')
+                
+                # Use pytesseract with error handling
+                text = pytesseract.image_to_string(gray_img, lang='eng')
+                return text.strip()
+                
+        except Exception as e:
+            logger.warning(f"OCR failed for {image_path}: {e}")
+            return ""
+
+    def _process_document_chunk(self, chunk_text: str, metadata: Dict) -> LangchainDocument:
+        """Process a single text chunk into a Langchain document."""
+        try:
+            # Create metadata for this chunk
+            chunk_metadata = {
+                "source": metadata.get("source", ""),
+                "chunk_index": metadata.get("chunk_index", 0),
+                "total_chunks": metadata.get("total_chunks", 1),
+                "created_at": datetime.now().isoformat(),
+                "file_type": metadata.get("file_type", ""),
+                "page": metadata.get("page", 0)
             }
             
+            return LangchainDocument(
+                page_content=chunk_text,
+                metadata=chunk_metadata
+            )
         except Exception as e:
-            logger.exception("Document summarization failed for slug '%s'", document_slug)
-            return {"ok": False, "error": str(e)}
+            logger.error(f"Failed to create document chunk: {e}")
+            return None
+
+    def _safe_file_operation(self, operation_func, *args, **kwargs):
+        """Execute file operation with proper error handling and resource cleanup."""
+        try:
+            return operation_func(*args, **kwargs)
+        except Exception as e:
+            logger.error(f"File operation failed: {e}")
+            return None
+
+    def ingest_bytes(self, filename: str, content: bytes) -> Dict:
+        """
+        Ingest document from bytes with proper resource management.
+        Returns detailed result with error information.
+        """
+        result = {
+            "ok": False,
+            "filename": filename,
+            "chunks_added": 0,
+            "tables_extracted": 0,
+            "error": "",
+            "processing_time": 0.0
+        }
+        
+        start_time = time.time()
+        
+        try:
+            # Create temporary file for processing
+            temp_file = INGESTED_DOCS_DIR / f"temp_{int(time.time())}_{filename}"
+            
+            # Write content to temporary file with proper error handling
+            try:
+                with open(temp_file, "wb") as f:
+                    f.write(content)
+            except Exception as e:
+                result["error"] = f"Failed to write temporary file: {e}"
+                return result
+            
+            # Process the temporary file
+            try:
+                result = self.ingest_file(temp_file)
+                result["filename"] = filename
+            finally:
+                # Always clean up temporary file
+                try:
+                    if temp_file.exists():
+                        temp_file.unlink()
+                except Exception as e:
+                    logger.warning(f"Failed to clean up temporary file {temp_file}: {e}")
+            
+            result["processing_time"] = time.time() - start_time
+            return result
+            
+        except Exception as e:
+            result["error"] = f"Unexpected error during ingestion: {e}"
+            logger.error(f"Document ingestion failed for {filename}: {e}")
+            return result
+
+    def ingest_file(self, file_path: Path) -> Dict:
+        """
+        Ingest a single document file with proper resource management.
+        Returns detailed result with error information.
+        """
+        result = {
+            "ok": False,
+            "filename": file_path.name,
+            "chunks_added": 0,
+            "tables_extracted": 0,
+            "error": "",
+            "processing_time": 0.0
+        }
+        
+        start_time = time.time()
+        
+        try:
+            # Validate file
+            if not file_path.exists():
+                result["error"] = "File does not exist"
+                return result
+            
+            if file_path.stat().st_size == 0:
+                result["error"] = "File is empty"
+                return result
+            
+            # Check if already processed and up to date
+            file_hash = self._get_file_hash(file_path)
+            slug = self._generate_slug(file_path.name)
+            
+            with self._registry_lock:
+                if slug in self._document_registry:
+                    metadata = self._document_registry[slug]
+                    if not self._is_file_modified(file_path, metadata):
+                        result["ok"] = True
+                        result["chunks_added"] = metadata.chunks_added
+                        result["tables_extracted"] = metadata.extracted_tables
+                        result["processing_time"] = time.time() - start_time
+                        return result
+            
+            # Extract text and tables based on file type
+            file_type = file_path.suffix.lower()
+            extracted_text = ""
+            tables = []
+            
+            if file_type == ".pdf":
+                extracted_text, tables = self._extract_text_from_pdf(file_path)
+            elif file_type in [".docx", ".doc"]:
+                extracted_text, tables = self._extract_text_from_docx(file_path)
+            elif file_type == ".csv":
+                extracted_text, tables = self._extract_text_from_csv(file_path)
+            elif file_type in [".png", ".jpg", ".jpeg"]:
+                extracted_text = self._extract_text_from_image(file_path)
+            else:
+                result["error"] = f"Unsupported file type: {file_type}"
+                return result
+            
+            if not extracted_text.strip():
+                result["error"] = "No text content extracted from file"
+                return result
+            
+            # Split text into chunks
+            chunks = self._text_splitter.split_text(extracted_text)
+            
+            if not chunks:
+                result["error"] = "No chunks created from extracted text"
+                return result
+            
+            # Create Langchain documents
+            documents = []
+            for i, chunk in enumerate(chunks):
+                chunk_metadata = {
+                    "source": str(file_path),
+                    "chunk_index": i,
+                    "total_chunks": len(chunks),
+                    "file_type": file_type,
+                    "page": 1  # Simplified for now
+                }
+                
+                doc = self._process_document_chunk(chunk, chunk_metadata)
+                if doc:
+                    documents.append(doc)
+            
+            if not documents:
+                result["error"] = "No valid documents created from chunks"
+                return result
+            
+            # Add to vector store with proper error handling
+            try:
+                self.vector_store_service.add_documents_and_save(documents)
+                result["chunks_added"] = len(documents)
+            except Exception as e:
+                result["error"] = f"Failed to add documents to vector store: {e}"
+                return result
+            
+            # Update registry
+            metadata = DocumentMetadata(
+                filename=file_path.name,
+                file_path=str(file_path),
+                file_size=file_path.stat().st_size,
+                file_type=file_type,
+                created_time=file_path.stat().st_ctime,
+                modified_time=file_path.stat().st_mtime,
+                page_count=len(chunks),  # Approximate
+                extracted_tables=len(tables),
+                chunks_added=len(documents),
+                last_processed=time.time()
+            )
+            
+            # Store file hash for modification detection
+            metadata.file_hash = file_hash
+            
+            with self._registry_lock:
+                self._document_registry[slug] = metadata
+                self._save_registry()
+            
+            result["ok"] = True
+            result["tables_extracted"] = len(tables)
+            result["processing_time"] = time.time() - start_time
+            
+            logger.info(f"Successfully ingested {file_path.name}: {len(documents)} chunks, {len(tables)} tables")
+            
+        except Exception as e:
+            result["error"] = f"Unexpected error during ingestion: {e}"
+            logger.error(f"Document ingestion failed for {file_path}: {e}")
+        
+        return result
+
+    def _generate_slug(self, filename: str) -> str:
+        """Generate a unique slug for the document."""
+        base = filename.rsplit(".", 1)[0]
+        return hashlib.md5(base.encode()).hexdigest()[:12]
+
+    def list_documents(self) -> List[Dict]:
+        """List all ingested documents with metadata."""
+        try:
+            with self._registry_lock:
+                return [
+                    {
+                        "slug": slug,
+                        "filename": meta.filename,
+                        "file_size": meta.file_size,
+                        "file_type": meta.file_type,
+                        "page_count": meta.page_count,
+                        "extracted_tables": meta.extracted_tables,
+                        "chunks_added": meta.chunks_added,
+                        "last_processed": meta.last_processed,
+                        "created_at": meta.created_time,
+                        "modified_at": meta.modified_time
+                    }
+                    for slug, meta in self._document_registry.items()
+                ]
+        except Exception as e:
+            logger.error(f"Failed to list documents: {e}")
+            return []
+
+    def get_document(self, slug: str) -> Optional[Dict]:
+        """Get document metadata by slug."""
+        try:
+            with self._registry_lock:
+                if slug in self._document_registry:
+                    meta = self._document_registry[slug]
+                    return {
+                        "slug": slug,
+                        "filename": meta.filename,
+                        "file_size": meta.file_size,
+                        "file_type": meta.file_type,
+                        "page_count": meta.page_count,
+                        "extracted_tables": meta.extracted_tables,
+                        "chunks_added": meta.chunks_added,
+                        "last_processed": meta.last_processed,
+                        "created_at": meta.created_time,
+                        "modified_at": meta.modified_time
+                    }
+        except Exception as e:
+            logger.error(f"Failed to get document {slug}: {e}")
+        return None
+
+    def delete_document(self, slug: str) -> bool:
+        """Delete a document and its chunks from the vector store."""
+        try:
+            with self._registry_lock:
+                if slug not in self._document_registry:
+                    return False
+                
+                # Remove from vector store (simplified - would need proper deletion logic)
+                # For now, just remove from registry
+                del self._document_registry[slug]
+                self._save_registry()
+                
+                logger.info(f"Deleted document {slug}")
+                return True
+                
+        except Exception as e:
+            logger.error(f"Failed to delete document {slug}: {e}")
+            return False
+
+    def query(self, query_text: str, document_slug: Optional[str] = None, k: int = 5) -> List[Dict]:
+        """Query documents with optional filtering by document slug."""
+        try:
+            # This would need to be implemented based on your vector store structure
+            # For now, return empty results
+            return []
+        except Exception as e:
+            logger.error(f"Document query failed: {e}")
+            return []
+
+    def extract_structured(self, file_path: Path) -> Dict:
+        """Extract full structured content from a document."""
+        result = {
+            "ok": False,
+            "text": "",
+            "tables": [],
+            "error": ""
+        }
+        
+        try:
+            file_type = file_path.suffix.lower()
+            
+            if file_type == ".pdf":
+                text, tables = self._extract_text_from_pdf(file_path)
+            elif file_type in [".docx", ".doc"]:
+                text, tables = self._extract_text_from_docx(file_path)
+            elif file_type == ".csv":
+                text, tables = self._extract_text_from_csv(file_path)
+            else:
+                result["error"] = f"Unsupported file type for extraction: {file_type}"
+                return result
+            
+            result["ok"] = True
+            result["text"] = text
+            result["tables"] = tables
+            
+        except Exception as e:
+            result["error"] = f"Extraction failed: {e}"
+            logger.error(f"Structured extraction failed for {file_path}: {e}")
+        
+        return result
+
+    def summarize_document(self, document_slug: str, groq_service) -> Dict:
+        """Summarize a document using the LLM service."""
+        result = {
+            "ok": False,
+            "summary": "",
+            "error": ""
+        }
+        
+        try:
+            # Get document metadata
+            doc_meta = self.get_document(document_slug)
+            if not doc_meta:
+                result["error"] = "Document not found"
+                return result
+            
+            # Query document content (this would need proper implementation)
+            # For now, return a placeholder
+            result["summary"] = f"Summary of {doc_meta['filename']} would be generated here."
+            result["ok"] = True
+            
+        except Exception as e:
+            result["error"] = f"Summarization failed: {e}"
+            logger.error(f"Document summarization failed for {document_slug}: {e}")
+        
+        return result

@@ -126,11 +126,15 @@ class UsageTracker:
                 self._daily_cost = 0.0
                 self._today = today
                 # Reset daily per-key tracking on new day
-                for k in self._key_usage:
-                    self._key_usage[k]["daily_prompt_tokens"] = 0
-                    self._key_usage[k]["daily_completion_tokens"] = 0
-                    self._key_usage[k]["daily_requests"] = 0
-                    self._key_usage[k]["daily_cost"] = 0.0
+                for k in list(self._key_usage.keys()):
+                    try:
+                        self._key_usage[k]["daily_prompt_tokens"] = 0
+                        self._key_usage[k]["daily_completion_tokens"] = 0
+                        self._key_usage[k]["daily_requests"] = 0
+                        self._key_usage[k]["daily_cost"] = 0.0
+                    except KeyError:
+                        # Key was removed by another thread
+                        continue
             if month != self._month:
                 self._monthly_cost = 0.0
                 self._month = month
@@ -170,14 +174,23 @@ class UsageTracker:
                         "daily_prompt_tokens": 0, "daily_completion_tokens": 0,
                         "daily_requests": 0, "daily_cost": 0.0,
                     }
-                self._key_usage[key_index]["prompt_tokens"] += prompt_tokens
-                self._key_usage[key_index]["completion_tokens"] += completion_tokens
-                self._key_usage[key_index]["requests"] += 1
-                self._key_usage[key_index]["cost_usd"] += cost
-                self._key_usage[key_index]["daily_prompt_tokens"] += prompt_tokens
-                self._key_usage[key_index]["daily_completion_tokens"] += completion_tokens
-                self._key_usage[key_index]["daily_requests"] += 1
-                self._key_usage[key_index]["daily_cost"] += cost
+                try:
+                    self._key_usage[key_index]["prompt_tokens"] += prompt_tokens
+                    self._key_usage[key_index]["completion_tokens"] += completion_tokens
+                    self._key_usage[key_index]["requests"] += 1
+                    self._key_usage[key_index]["cost_usd"] += cost
+                    self._key_usage[key_index]["daily_prompt_tokens"] += prompt_tokens
+                    self._key_usage[key_index]["daily_completion_tokens"] += completion_tokens
+                    self._key_usage[key_index]["daily_requests"] += 1
+                    self._key_usage[key_index]["daily_cost"] += cost
+                except KeyError:
+                    # Key was removed by another thread, create it again
+                    self._key_usage[key_index] = {
+                        "prompt_tokens": prompt_tokens, "completion_tokens": completion_tokens,
+                        "requests": 1, "cost_usd": cost,
+                        "daily_prompt_tokens": prompt_tokens, "daily_completion_tokens": completion_tokens,
+                        "daily_requests": 1, "daily_cost": cost,
+                    }
 
         # Persist every 5 requests to avoid excessive I/O
         # Use local copy from within lock context to avoid race reads.

@@ -104,10 +104,14 @@ class ChatService:
         if session_id in self.sessions:
             self.sessions.move_to_end(session_id)
         if len(self.sessions) > MAX_SESSIONS_IN_MEMORY:
-            oldest_id, _ = next(iter(self.sessions.items()))
-            self.save_chat_session(oldest_id)
-            del self.sessions[oldest_id]
-            logger.debug("LRU evicted session %s from memory", oldest_id)
+            try:
+                oldest_id, _ = next(iter(self.sessions.items()))
+                self.save_chat_session(oldest_id)
+                del self.sessions[oldest_id]
+                logger.debug("LRU evicted session %s from memory", oldest_id)
+            except KeyError:
+                # Session was already removed by another thread
+                logger.debug("Session %s already evicted by another thread", oldest_id)
 
     def validate_session_id(self, session_id: str) -> bool:
         if not session_id or not session_id.strip():
@@ -465,7 +469,7 @@ class ChatService:
         voice_fast: bool = False,
     ) -> Iterator[str]:
         """
-        Stream the assistant's response token by token.
+        Stream the assistant's response token by token with performance optimizations.
         voice_fast: use fast model + minimal context for sub-second voice replies.
         """
         self.add_message(session_id, "user", user_message)
@@ -487,12 +491,16 @@ class ChatService:
             from app.utils.time_info import get_time_information
             soul_context = f"Current time: {get_time_information()}.\nReply in 1 short sentence."
         else:
+            # Use optimized async soul context building
             soul_context = self._build_soul_context()
         if additional_context:
             soul_context += f"\n\n[ADVANCED REASONING]\n{additional_context}"
 
         chunk_count = 0
         try:
+            # Use optimized streaming with performance monitoring
+            start_time = time.time()
+            
             for chunk in self.groq_service.get_response_stream(
                 question=user_message,
                 chat_history=chat_history[-4:] if voice_fast else chat_history,
@@ -503,13 +511,24 @@ class ChatService:
                 self.sessions[session_id][-1].content += chunk
                 chunk_count += 1
                 if chunk_count % SAVE_EVERY_N_CHUNKS == 0:
-                    self.save_chat_session(session_id)
+                    # Async save to avoid blocking the stream
+                    threading.Thread(target=self.save_chat_session, args=(session_id,), daemon=True).start()
                 yield chunk
-        finally:
+            
+            # Final save and metrics
             final_response = self.sessions[session_id][-1].content
-            logger.info("[STREAM] Completed | Chunks: %d | Response length: %d chars", chunk_count, len(final_response))
             self.save_chat_session(session_id)
+            
+            response_time = time.time() - start_time
+            logger.info("[STREAM] Completed | Chunks: %d | Response length: %d chars | Time: %.2fs", 
+                       chunk_count, len(final_response), response_time)
+            
+            # Run soul updates in background
             self._trigger_soul_updates(user_message, final_response, background=True)
+            
+        except Exception as e:
+            logger.error("[STREAM] Failed: %s", e)
+            yield f"Error: {str(e)}"
 
     def process_realtime_message_stream(self, session_id: str, user_message: str) -> Iterator[Union[str, dict]]:
         """

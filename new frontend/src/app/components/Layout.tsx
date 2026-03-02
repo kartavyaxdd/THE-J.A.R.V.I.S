@@ -13,6 +13,7 @@ import {
   Command,
   Gauge,
   MessageCircle,
+  Wallet,
 } from "lucide-react";
 import React, { useState, useEffect } from "react";
 import { motion, AnimatePresence } from "motion/react";
@@ -39,6 +40,7 @@ export function Layout() {
     { path: "/chat", icon: MessageCircle, label: "Chat", badge: null },
     { path: "/activity", icon: Activity, label: "Activity", badge: null },
     { path: "/monitoring", icon: Gauge, label: "Monitoring", badge: null },
+    { path: "/finance", icon: Wallet, label: "Finance", badge: null },
   ];
 
   const secondaryNav = [

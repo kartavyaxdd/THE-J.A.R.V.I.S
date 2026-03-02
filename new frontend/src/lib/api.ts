@@ -239,3 +239,59 @@ export function openCallSocket(): WebSocket {
   const url = `${proto}//${location.host}/voice/call`;
   return new WebSocket(url);
 }
+
+/* ─── Finance Tracker ─── */
+export interface Expense {
+  id: string;
+  amount: number;
+  category: string;
+  description: string;
+  date: string;
+  source: string;
+}
+
+export interface Budget {
+  id: string;
+  category: string;
+  amount: number;
+  month: string;
+  alert_threshold: number;
+}
+
+export interface MonthlyBreakdown {
+  month: string;
+  total: number;
+  by_category: Record<string, number>;
+  budget_status: Record<string, { budget: number; spent: number; remaining: number; percent_used: number; alert: boolean }>;
+}
+
+export interface SpendingAlert {
+  type: string;
+  category: string;
+  message: string;
+  spent: number;
+  budget: number;
+  remaining: number;
+}
+
+export interface TrendMonth {
+  month: string;
+  total: number;
+  by_category: Record<string, number>;
+}
+
+export const finance = {
+  addExpense: (text: string) => post<Expense>("/finance/expenses", { text }),
+  addExpenseManual: (amount: number, category: string, description: string, date?: string) =>
+    post<Expense>("/finance/expenses", { amount, category, description, date }),
+  listExpenses: (month?: string, category?: string) =>
+    get<Expense[]>(`/finance/expenses${month || category ? "?" + new URLSearchParams({ month: month || "", category: category || "" }).toString() : ""}`),
+  deleteExpense: (id: string) => del(`/finance/expenses/${id}`),
+  setBudget: (category: string, amount: number, month: string, alertThreshold?: number) =>
+    post<Budget>("/finance/budgets", { category, amount, month, alert_threshold: alertThreshold ?? 0.8 }),
+  listBudgets: (month?: string) => get<Budget[]>(`/finance/budgets${month ? `?month=${month}` : ""}`),
+  getBreakdown: (month: string) => get<MonthlyBreakdown>(`/finance/breakdown?month=${month}`),
+  getAlerts: (month?: string) => get<SpendingAlert[]>(`/finance/alerts${month ? `?month=${month}` : ""}`),
+  getTrends: (months?: number) => get<TrendMonth[]>(`/finance/trends${months ? `?months=${months}` : ""}`),
+  getCategories: () => get<string[]>("/finance/categories"),
+};

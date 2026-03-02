@@ -43,7 +43,7 @@ _PC_CMD_LOCKED = bool(PC_COMMAND_CODE)
 _PC_CMD_TOKEN  = hashlib.sha256(f"jarvis-pc:{PC_COMMAND_CODE}".encode()).hexdigest() if _PC_CMD_LOCKED else None
 # Only these API prefixes require auth — everything else (static, page) is public
 _AUTH_PROTECTED_PREFIXES = ("/chat", "/agent", "/voice", "/soul", "/settings",
-                             "/reminders", "/stats", "/graph", "/skill")
+                             "/reminders", "/stats", "/graph", "/skill", "/finance")
 
 # ── TTS config ───────────────────────────────────────────────────────────────
 TTS_VOICE = VOICE_TTS_VOICE
@@ -190,6 +190,7 @@ from app.services.reasoning_engine import ReasoningEngine
 from app.services.goal_service import GoalService
 from app.services.morning_report_service import MorningReportService
 from app.services.fact_checker import FactChecker
+from app.services.finance_service import FinanceTrackerService
 
 # User-friendly message when Groq rate limit (daily token quota) is exceeded.
 RATE_LIMIT_MESSAGE = (
@@ -250,6 +251,7 @@ goal_service: GoalService = None
 morning_report_service: MorningReportService = None
 fact_checker: FactChecker = None
 telegram_bot_service: TelegramBotService = None
+finance_service: FinanceTrackerService = None
 
 
 def print_title():
@@ -484,6 +486,27 @@ async def lifespan(app: FastAPI):
             tm.register_daemon("reminder-scheduler", reminder_service._scheduler_thread)
         logger.info("Reminder service initialized")
 
+        logger.info("Initializing finance tracker service...")
+        finance_service = FinanceTrackerService()
+        logger.info("Finance tracker service initialized")
+
+        logger.info("Initializing finance connector...")
+        try:
+            from app.connectors.finance_connector import FinanceConnector
+            from app.connectors.base import ConnectorConfig, AuthType
+            from app.connectors.registry import register_connector
+            finance_connector = FinanceConnector(
+                ConnectorConfig(
+                    base_url="http://localhost",
+                    auth_type=AuthType.NONE,
+                )
+            )
+            finance_connector.set_finance_service(finance_service)
+            register_connector(finance_connector)
+            logger.info("Finance connector registered successfully")
+        except Exception as e:
+            logger.warning(f"Finance connector registration failed: {e}")
+
         logger.info("Initializing chat service (with soul integration)...")
         chat_service = ChatService(
             groq_service=groq_service,
@@ -536,9 +559,17 @@ async def lifespan(app: FastAPI):
         )
         for tool in core_tools:
             tool_registry.register(tool)
+        
+        logger.info("Registering finance tools...")
+        from app.tools.finance_tools import create_finance_tools
+        finance_tools = create_finance_tools(finance_service)
+        for tool in finance_tools:
+            tool_registry.register(tool)
+        logger.info(f"Finance tools registered: {len(finance_tools)} tools")
+        
         undo_service = UndoService()
         tool_executor = ToolExecutorService(tool_registry, undo_service=undo_service)
-        logger.info(f"Tool framework initialized with {len(core_tools)} tools")
+        logger.info(f"Tool framework initialized with {len(core_tools) + len(finance_tools)} tools")
 
         logger.info("Initializing NLP service (intent, sentiment, sarcasm/idiom)...")
         nlp_service = NLPService(groq_service)
@@ -960,6 +991,115 @@ async def check_reminders():
     if not reminder_service:
         return []
     return reminder_service.pop_fired()
+
+
+# ── Finance Tracker ──────────────────────────────────────────────────────
+@app.post("/finance/expenses")
+async def add_expense(body: dict):
+    """Add a new expense. Body: {text: str} or {amount: float, category: str, description: str, date: str}"""
+    if not finance_service:
+        raise HTTPException(status_code=503, detail="Finance service not initialized")
+    
+    text = body.get("text")
+    if text:
+        expense = finance_service.parse_and_add_expense(text)
+        if not expense:
+            raise HTTPException(status_code=400, detail="Could not parse expense input")
+        return {"id": expense.id, "amount": expense.amount, "category": expense.category, "description": expense.description, "date": expense.date}
+    
+    amount = body.get("amount")
+    category = body.get("category", "Other")
+    description = body.get("description", "")
+    date = body.get("date")
+    
+    if not amount:
+        raise HTTPException(status_code=400, detail="Amount is required")
+    
+    expense = finance_service.add_expense(amount=float(amount), category=category, description=description, date=date)
+    return {"id": expense.id, "amount": expense.amount, "category": expense.category, "description": expense.description, "date": expense.date}
+
+
+@app.get("/finance/expenses")
+async def list_expenses(month: str = None, category: str = None):
+    """List expenses, optionally filtered by month (YYYY-MM) and category."""
+    if not finance_service:
+        raise HTTPException(status_code=503, detail="Finance service not initialized")
+    expenses = finance_service.get_expenses(month=month, category=category)
+    return [{"id": e.id, "amount": e.amount, "category": e.category, "description": e.description, "date": e.date, "source": e.source} for e in expenses]
+
+
+@app.delete("/finance/expenses/{expense_id}")
+async def delete_expense(expense_id: str):
+    if not finance_service:
+        raise HTTPException(status_code=503, detail="Finance service not initialized")
+    if not finance_service.delete_expense(expense_id):
+        raise HTTPException(status_code=404, detail="Expense not found")
+    return {"ok": True}
+
+
+@app.post("/finance/budgets")
+async def set_budget(body: dict):
+    """Set a budget. Body: {category: str, amount: float, month: str, alert_threshold: float}"""
+    if not finance_service:
+        raise HTTPException(status_code=503, detail="Finance service not initialized")
+    
+    category = body.get("category")
+    amount = body.get("amount")
+    month = body.get("month")
+    alert_threshold = body.get("alert_threshold", 0.8)
+    
+    if not category or not amount or not month:
+        raise HTTPException(status_code=400, detail="category, amount, and month are required")
+    
+    budget = finance_service.set_budget(category, float(amount), month, float(alert_threshold))
+    return {"id": budget.id, "category": budget.category, "amount": budget.amount, "month": budget.month, "alert_threshold": budget.alert_threshold}
+
+
+@app.get("/finance/budgets")
+async def list_budgets(month: str = None):
+    """Get budgets for a month."""
+    if not finance_service:
+        raise HTTPException(status_code=503, detail="Finance service not initialized")
+    budgets = finance_service.get_budgets(month=month)
+    return [{"id": b.id, "category": b.category, "amount": b.amount, "month": b.month, "alert_threshold": b.alert_threshold} for b in budgets]
+
+
+@app.get("/finance/breakdown")
+async def get_breakdown(month: str):
+    """Get monthly spending breakdown."""
+    if not finance_service:
+        raise HTTPException(status_code=503, detail="Finance service not initialized")
+    breakdown = finance_service.get_monthly_breakdown(month)
+    return {"month": breakdown.month, "total": breakdown.total, "by_category": breakdown.by_category, "budget_status": breakdown.budget_status}
+
+
+@app.get("/finance/alerts")
+async def get_alerts(month: str = None):
+    """Get spending alerts for a month."""
+    if not finance_service:
+        raise HTTPException(status_code=503, detail="Finance service not initialized")
+    if not month:
+        from datetime import datetime, timezone
+        month = datetime.now(timezone.utc).strftime("%Y-%m")
+    alerts = finance_service.get_spending_alerts(month)
+    return alerts
+
+
+@app.get("/finance/trends")
+async def get_trends(months: int = 6):
+    """Get spending trends over multiple months."""
+    if not finance_service:
+        raise HTTPException(status_code=503, detail="Finance service not initialized")
+    trends = finance_service.get_spending_trends(months)
+    return trends
+
+
+@app.get("/finance/categories")
+async def get_categories():
+    """Get available expense categories."""
+    if not finance_service:
+        raise HTTPException(status_code=503, detail="Finance service not initialized")
+    return finance_service.get_categories()
 
 
 @app.post("/chat", response_model=ChatResponse)
