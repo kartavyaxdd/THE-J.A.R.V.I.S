@@ -6,16 +6,17 @@ try:
     from tavily import TavilyClient
 except Exception:
     TavilyClient = None
-from langchain_core.prompts import ChatPromptTemplate, MessagesPlaceholder
-from langchain_core.messages import HumanMessage, AIMessage
-
-from app.services.groq_service import GroqService, escape_curly_braces
+from app.services.groq_service import GroqService
 from app.services.vector_store import VectorStoreService
 from app.utils.time_info import get_time_information
 from app.utils.retry import with_retry
 from config import JARVIS_SYSTEM_PROMPT, TAVILY_API_KEY
 
 logger = logging.getLogger("J.A.R.V.I.S")
+
+def escape_curly_braces(text: str) -> str:
+    """Escape braces to keep prompt-template formatting stable."""
+    return text.replace("{", "{{").replace("}", "}}")
 
 
 class RealtimeGroqService(GroqService):
@@ -104,19 +105,12 @@ class RealtimeGroqService(GroqService):
                     f"{escape_curly_braces(context)}"
                 )
 
-            prompt = ChatPromptTemplate.from_messages([
-                ("system", system_message),
-                MessagesPlaceholder(variable_name="history"),
-                ("human", "{question}"),
-            ])
-
-            messages = []
-            if chat_history:
-                for human_msg, ai_msg in chat_history:
-                    messages.append(HumanMessage(content=human_msg))
-                    messages.append(AIMessage(content=ai_msg))
-
-            return self._invoke_llm(prompt, messages, question)
+            return super().get_response(
+                question=question,
+                chat_history=chat_history,
+                soul_context=system_message,
+                model_task="main",
+            )
         except Exception as e:
             raise Exception(f"Error getting response from Realtime Groq: {str(e)}") from e
 
@@ -154,19 +148,13 @@ class RealtimeGroqService(GroqService):
                     f"{escape_curly_braces(context)}"
                 )
 
-            prompt = ChatPromptTemplate.from_messages([
-                ("system", system_message),
-                MessagesPlaceholder(variable_name="history"),
-                ("human", "{question}"),
-            ])
-
-            messages = []
-            if chat_history:
-                for human_msg, ai_msg in chat_history:
-                    messages.append(HumanMessage(content=human_msg))
-                    messages.append(AIMessage(content=ai_msg))
-
-            for chunk in self._invoke_llm_stream(prompt, messages, question):
+            for chunk in super().get_response_stream(
+                question=question,
+                chat_history=chat_history,
+                soul_context=system_message,
+                model_task="main",
+                skip_retrieval=True,
+            ):
                 yield chunk
         except Exception as e:
             raise Exception(f"Error streaming response from Realtime Groq: {str(e)}") from e

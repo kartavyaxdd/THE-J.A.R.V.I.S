@@ -170,7 +170,7 @@ class OptimizedGroqService:
     def _init_clients(self):
         """Initialize ChatGroq clients for different models."""
         models = [GROQ_MODEL, GROQ_MODEL_FAST, GROQ_MODEL_VISION]
-        
+
         for model in models:
             if model not in self._clients:
                 try:
@@ -188,6 +188,99 @@ class OptimizedGroqService:
                     # Fallback to main model
                     if GROQ_MODEL in self._clients:
                         self._clients[model] = self._clients[GROQ_MODEL]
+
+    def _invoke_llm(self, prompt_template, chat_history, user_prompt, model_task="main"):
+        """
+        Invoke the LLM with a prompt template and user prompt.
+
+        Args:
+            prompt_template: A ChatPromptTemplate or similar with format_messages method
+            chat_history: List of (user_msg, ai_msg) tuples (currently unused, for compatibility)
+            user_prompt: The user prompt string to pass to the template
+            model_task: "main" for full model, "fast" for quick responses
+
+        Returns:
+            String response from the LLM
+        """
+        # Select model
+        model = GROQ_MODEL_FAST if model_task == "fast" else GROQ_MODEL
+
+        try:
+            # Format messages using the template
+            if hasattr(prompt_template, 'format_messages'):
+                messages = prompt_template.format_messages(question=user_prompt)
+            else:
+                # Fallback: assume it's already a list of messages
+                messages = prompt_template
+
+            # Get client
+            client = self._get_client(model)
+
+            # Make request
+            response = asyncio.run(self._make_request_with_retry(client, messages, model))
+
+            # Extract content
+            if hasattr(response, 'content'):
+                return response.content
+            elif isinstance(response, str):
+                return response
+            else:
+                return str(response)
+
+        except Exception as e:
+            logger.error(f"Failed to invoke LLM: {e}")
+            return ""
+
+    def _get_completion(self, messages, model_task="main"):
+        """
+        Get completion from LLM with raw message list.
+
+        Args:
+            messages: List of dicts with 'role' and 'content' keys, or LangChain message objects
+            model_task: "main" for full model, "fast" for quick responses
+
+        Returns:
+            String response from the LLM
+        """
+        # Select model
+        model = GROQ_MODEL_FAST if model_task == "fast" else GROQ_MODEL
+
+        try:
+            # Convert dict messages to LangChain message objects if needed
+            lc_messages = []
+            for msg in messages:
+                if isinstance(msg, dict):
+                    role = msg.get('role', 'user')
+                    content = msg.get('content', '')
+                    if role == 'system':
+                        lc_messages.append(SystemMessage(content=content))
+                    elif role == 'user':
+                        lc_messages.append(HumanMessage(content=content))
+                    elif role == 'assistant':
+                        lc_messages.append(AIMessage(content=content))
+                    else:
+                        lc_messages.append(HumanMessage(content=content))
+                else:
+                    # Already a LangChain message
+                    lc_messages.append(msg)
+
+            # Get client
+            client = self._get_client(model)
+
+            # Make request
+            response = asyncio.run(self._make_request_with_retry(client, lc_messages, model))
+
+            # Extract content
+            if hasattr(response, 'content'):
+                return response.content
+            elif isinstance(response, str):
+                return response
+            else:
+                return str(response)
+
+        except Exception as e:
+            logger.error(f"Failed to get completion: {e}")
+            return ""
     
     def _get_next_api_key(self) -> str:
         """Get the next API key in rotation."""
@@ -199,14 +292,46 @@ class OptimizedGroqService:
             self._current_key_index = (self._current_key_index + 1) % len(self._api_keys)
             return key
     
+    def _rotate_key(self):
+        """Rotate to the next API key."""
+        with self._key_lock:
+            self._current_key_index = (self._current_key_index + 1) % len(self._api_keys)
+            logger.info(f"Rotated to API key {self._current_key_index + 1}/{len(self._api_keys)}")
+    
+    def _mask_key(self, key: str) -> str:
+        """Mask API key for logging."""
+        if not key or len(key) < 8:
+            return "****"
+        return f"{key[:8]}...{key[-4:]}"
+    
     def _compute_cache_key(self, prompt: str, model: str, chat_history: List[Tuple[str, str]]) -> str:
         """Compute cache key for the request."""
         content = f"{prompt}_{model}_{json.dumps(chat_history)}"
         return hashlib.md5(content.encode()).hexdigest()
     
     def _get_client(self, model: str) -> ChatGroq:
-        """Get ChatGroq client for the specified model."""
-        return self._clients.get(model, self._clients.get(GROQ_MODEL))
+        """Get ChatGroq client for the specified model. Recreates if key was rotated."""
+        # Return cached client
+        base_client = self._clients.get(model, self._clients.get(GROQ_MODEL))
+        
+        # Check if we need to create a new client with a different key
+        # This is needed because ChatGroq caches the API key at init time
+        api_key = self._api_keys[self._current_key_index]
+        
+        # Create a new client with the current key
+        try:
+            client = ChatGroq(
+                model=model,
+                temperature=0.7,
+                max_tokens=None,
+                timeout=REQUEST_TIMEOUT,
+                max_retries=0,  # We handle retries ourselves
+                api_key=api_key
+            )
+            return client
+        except Exception as e:
+            logger.error(f"Failed to create client with key rotation: {e}")
+            return base_client
     
     def _extract_usage_from_response(self, response: Any) -> Tuple[int, int, float]:
         """Extract usage information from response."""
@@ -239,10 +364,20 @@ class OptimizedGroqService:
     
     async def _make_request_with_retry(self, client: ChatGroq, messages: List, model: str, 
                                      temperature: float = 0.7) -> Any:
-        """Make request with retry logic and rate limiting."""
+        """Make request with retry logic, key rotation, and rate limiting."""
         last_exception = None
+        keys_tried = set()
         
-        for attempt in range(RETRY_ATTEMPTS):
+        while len(keys_tried) < len(self._api_keys):
+            current_key_idx = self._current_key_index
+            
+            # Check if we should rotate (on rate limit error)
+            if last_exception and ("429" in str(last_exception) or "rate limit" in str(last_exception).lower()):
+                logger.warning(f"Rate limit detected on key {self._mask_key(self._api_keys[current_key_idx])}, rotating...")
+                keys_tried.add(current_key_idx)
+                self._rotate_key()
+                client = self._get_client(model)  # Recreate client with new key
+            
             try:
                 # Rate limiting
                 self._rate_limiter.wait_for_tokens(1)
@@ -272,15 +407,15 @@ class OptimizedGroqService:
                     
             except Exception as e:
                 last_exception = e
-                delay = min(BASE_RETRY_DELAY * (2 ** attempt), MAX_RETRY_DELAY)
-                logger.warning(f"Request failed (attempt {attempt + 1}/{RETRY_ATTEMPTS}): {e}")
+                delay = min(BASE_RETRY_DELAY * (2 ** len(keys_tried)), MAX_RETRY_DELAY)
+                logger.warning(f"Request failed (key {self._mask_key(self._api_keys[self._current_key_index])}): {e}")
                 await asyncio.sleep(delay)
         
-        # All retries failed
+        # All keys exhausted
         with self._session_lock:
             self._metrics.failed_requests += 1
         
-        raise last_exception
+        raise last_exception if last_exception else Exception("All API keys failed")
     
     def _build_prompt(self, question: str, chat_history: List[Tuple[str, str]], 
                      soul_context: str = "", skip_retrieval: bool = False) -> List:
@@ -553,3 +688,7 @@ class OptimizedGroqService:
                 "error": str(e),
                 "metrics": self.get_performance_metrics()
             }
+
+
+# Backward compatibility alias
+GroqService = OptimizedGroqService

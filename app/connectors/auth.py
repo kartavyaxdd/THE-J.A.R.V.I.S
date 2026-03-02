@@ -139,6 +139,8 @@ class OAuth2Config:
     token_expires_at: Optional[float] = None  # Unix timestamp
     # Additional token endpoint parameters
     additional_params: Dict[str, Any] = field(default_factory=dict)
+    # Path to save tokens for persistence
+    token_file_path: Optional[str] = None
 
 
 class OAuth2Auth(AuthHandler):
@@ -158,8 +160,9 @@ class OAuth2Auth(AuthHandler):
         self._expires_at: Optional[float] = config.token_expires_at
         self._lock = threading.RLock()
         
-        # If no access token but we have credentials, fetch token
-        if not self._access_token and config.client_id and config.client_secret:
+        # Only auto-fetch token if we have NO refresh token (client credentials flow)
+        # For user OAuth, we should have a refresh token, so don't auto-fetch
+        if not self._access_token and not self._refresh_token and config.client_id and config.client_secret:
             self._fetch_token()
     
     def get_headers(self) -> Dict[str, str]:
@@ -274,6 +277,21 @@ class OAuth2Auth(AuthHandler):
         self.config.access_token = self._access_token
         self.config.refresh_token = self._refresh_token
         self.config.token_expires_at = self._expires_at
+        
+        # Save tokens to file if path is configured
+        if self.config.token_file_path:
+            self._save_tokens_to_file(token_data)
+    
+    def _save_tokens_to_file(self, token_data: Dict[str, Any]):
+        """Save tokens to a JSON file."""
+        try:
+            from pathlib import Path
+            token_path = Path(self.config.token_file_path)
+            token_path.parent.mkdir(parents=True, exist_ok=True)
+            token_path.write_text(json.dumps(token_data, indent=2))
+            logger.info(f"OAuth tokens saved to {token_path}")
+        except Exception as e:
+            logger.error(f"Failed to save OAuth tokens: {e}")
     
     def get_authorization_url(self, state: Optional[str] = None) -> str:
         """

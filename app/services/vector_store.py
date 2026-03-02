@@ -26,7 +26,7 @@ from langchain_core.documents import Document as LangchainDocument
 from langchain_community.vectorstores import FAISS
 from langchain_community.docstore.in_memory import InMemoryDocstore
 from langchain_community.docstore.base import Docstore
-from langchain.schema import Document
+from langchain_core.documents import Document
 
 from config import EMBEDDING_MODEL, CHUNK_SIZE, CHUNK_OVERLAP, VECTOR_STORE_DIR
 from app.services.thread_manager import ThreadManager
@@ -437,3 +437,7 @@ class OptimizedVectorStoreService:
         except Exception as e:
             logger.error(f"Failed to delete documents: {e}")
             return False
+
+
+# Backward compatibility alias
+VectorStoreService = OptimizedVectorStoreService

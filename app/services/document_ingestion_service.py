@@ -12,16 +12,44 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from functools import lru_cache
 import threading
 
-import fitz  # PyMuPDF
-import pandas as pd
-from docx import Document
-from docx.shared import Inches
-from PIL import Image
-import pytesseract
-import numpy as np
-import cv2
-from sentence_transformers import SentenceTransformer
-from langchain.text_splitter import RecursiveCharacterTextSplitter
+try:
+    import fitz  # PyMuPDF
+except Exception:
+    fitz = None
+try:
+    import pandas as pd
+except Exception:
+    pd = None
+try:
+    from docx import Document
+    from docx.shared import Inches
+except Exception:
+    Document = None
+    Inches = None
+try:
+    from PIL import Image
+except Exception:
+    Image = None
+try:
+    import pytesseract
+except Exception:
+    pytesseract = None
+try:
+    import numpy as np
+except Exception:
+    np = None
+try:
+    import cv2
+except Exception:
+    cv2 = None
+try:
+    from sentence_transformers import SentenceTransformer
+except Exception:
+    SentenceTransformer = None
+try:
+    from langchain.text_splitter import RecursiveCharacterTextSplitter
+except Exception:
+    from langchain_text_splitters import RecursiveCharacterTextSplitter
 from langchain_community.vectorstores import FAISS
 from langchain_community.embeddings import HuggingFaceEmbeddings
 from langchain_core.documents import Document as LangchainDocument
@@ -72,12 +100,16 @@ class DocumentIngestionService:
         self._load_registry()
         
         # Initialize embedding model with proper error handling
-        try:
-            self._embedding_model = SentenceTransformer(EMBEDDING_MODEL)
-            logger.info("SentenceTransformer initialized successfully")
-        except Exception as e:
-            logger.error(f"Failed to initialize SentenceTransformer: {e}")
+        if SentenceTransformer is None:
+            logger.warning("sentence-transformers is not installed. Embedding model disabled.")
             self._embedding_model = None
+        else:
+            try:
+                self._embedding_model = SentenceTransformer(EMBEDDING_MODEL)
+                logger.info("SentenceTransformer initialized successfully")
+            except Exception as e:
+                logger.error(f"Failed to initialize SentenceTransformer: {e}")
+                self._embedding_model = None
 
     def _load_registry(self) -> None:
         """Load document registry from disk with proper error handling."""
@@ -144,6 +176,9 @@ class DocumentIngestionService:
         Extract text and tables from PDF with proper resource management.
         Returns: (extracted_text, list_of_tables)
         """
+        if fitz is None:
+            raise RuntimeError("PDF support unavailable: install PyMuPDF (`pip install pymupdf`).")
+
         text_content = []
         tables = []
         
@@ -180,6 +215,9 @@ class DocumentIngestionService:
         Extract text and tables from DOCX with proper resource management.
         Returns: (extracted_text, list_of_tables)
         """
+        if Document is None:
+            raise RuntimeError("DOCX support unavailable: install python-docx (`pip install python-docx`).")
+
         text_content = []
         tables = []
         
@@ -214,6 +252,9 @@ class DocumentIngestionService:
         Extract text and structure from CSV with proper resource management.
         Returns: (extracted_text, list_of_tables)
         """
+        if pd is None:
+            raise RuntimeError("CSV support unavailable: install pandas (`pip install pandas`).")
+
         try:
             # Use pandas with proper error handling
             df = pd.read_csv(csv_path, encoding='utf-8')
@@ -244,6 +285,9 @@ class DocumentIngestionService:
         """
         Extract text from image using OCR with proper resource management.
         """
+        if Image is None or pytesseract is None:
+            raise RuntimeError("Image OCR unavailable: install Pillow and pytesseract.")
+
         try:
             # Open image with PIL
             with Image.open(image_path) as img:

@@ -519,7 +519,10 @@ async def lifespan(app: FastAPI):
 
             google_client_id = os.getenv("GOOGLE_CLIENT_ID", "")
             google_client_secret = os.getenv("GOOGLE_CLIENT_SECRET", "")
-            google_redirect_uri = os.getenv("GOOGLE_REDIRECT_URI", "http://localhost:8080/callback")
+            # Desktop apps use loopback - either set GOOGLE_REDIRECT_URI or default to http://localhost
+            google_redirect_uri = os.getenv("GOOGLE_REDIRECT_URI", "").strip()
+            if not google_redirect_uri:
+                google_redirect_uri = "http://localhost"  # Desktop app loopback
             google_token_file = BASE_DIR / "database" / "google_tokens.json"
 
             if not google_client_id or not google_client_secret:
@@ -535,17 +538,25 @@ async def lifespan(app: FastAPI):
                 )
 
                 # Load existing tokens if available
+                access_token = None
+                refresh_token = None
+                token_expires_at = None
+                
                 if google_token_file.exists():
                     try:
                         token_data = json.loads(google_token_file.read_text())
-                        oauth_config.access_token = token_data.get("access_token")
-                        oauth_config.refresh_token = token_data.get("refresh_token")
-                        oauth_config.token_expires_at = token_data.get("expires_at")
+                        access_token = token_data.get("access_token")
+                        refresh_token = token_data.get("refresh_token")
+                        # Convert expires_in to timestamp
+                        expires_in = token_data.get("expires_in")
+                        if expires_in:
+                            import time
+                            token_expires_at = time.time() + expires_in
                         logger.info("Loaded Google OAuth tokens from file")
                     except Exception as e:
                         logger.warning(f"Failed to load Google tokens: {e}")
 
-                # Create Gmail connector
+                # Create Gmail connector with tokens
                 gmail_connector = GmailConnector(ConnectorConfig(
                     base_url="https://www.googleapis.com",
                     auth_type=AuthType.OAUTH2,
@@ -556,10 +567,14 @@ async def lifespan(app: FastAPI):
                         "authorization_url": "https://accounts.google.com/o/oauth2/v2/auth",
                         "redirect_uri": google_redirect_uri,
                         "scope": "https://www.googleapis.com/auth/gmail.readonly https://www.googleapis.com/auth/gmail.send",
+                        "access_token": access_token,
+                        "refresh_token": refresh_token,
+                        "token_expires_at": token_expires_at,
+                        "token_file_path": str(google_token_file),
                     },
                 ))
 
-                # Create Calendar connector
+                # Create Calendar connector with tokens
                 calendar_connector = GoogleCalendarConnector(ConnectorConfig(
                     base_url="https://www.googleapis.com",
                     auth_type=AuthType.OAUTH2,
@@ -570,6 +585,10 @@ async def lifespan(app: FastAPI):
                         "authorization_url": "https://accounts.google.com/o/oauth2/v2/auth",
                         "redirect_uri": google_redirect_uri,
                         "scope": "https://www.googleapis.com/auth/calendar",
+                        "access_token": access_token,
+                        "refresh_token": refresh_token,
+                        "token_expires_at": token_expires_at,
+                        "token_file_path": str(google_token_file),
                     },
                 ))
 
@@ -639,6 +658,16 @@ async def lifespan(app: FastAPI):
         for tool in finance_tools:
             tool_registry.register(tool)
         logger.info(f"Finance tools registered: {len(finance_tools)} tools")
+
+        logger.info("Registering Google Gmail + Calendar tools...")
+        from app.tools.google_tools import create_gmail_tools, create_calendar_tools
+        gmail_tools = create_gmail_tools()
+        calendar_tools = create_calendar_tools()
+        for tool in gmail_tools:
+            tool_registry.register(tool)
+        for tool in calendar_tools:
+            tool_registry.register(tool)
+        logger.info(f"Google tools registered: {len(gmail_tools)} Gmail + {len(calendar_tools)} Calendar")
         
         undo_service = UndoService()
         tool_executor = ToolExecutorService(tool_registry, undo_service=undo_service)
@@ -910,12 +939,14 @@ async def google_auth_status():
 @app.get("/auth/google/url")
 async def google_auth_url():
     """Get the Google OAuth authorization URL."""
-    from config import GOOGLE_CLIENT_ID, GOOGLE_REDIRECT_URI
-    from app.connectors.auth import OAuth2Config
+    from config import GOOGLE_CLIENT_ID
     import urllib.parse
     
     if not GOOGLE_CLIENT_ID:
         return JSONResponse({"error": "GOOGLE_CLIENT_ID not configured"}, status_code=400)
+    
+    # Desktop app uses loopback - default to http://localhost
+    redirect_uri = os.getenv("GOOGLE_REDIRECT_URI", "").strip() or "http://localhost"
     
     scopes = [
         "https://www.googleapis.com/auth/gmail.readonly",
@@ -926,7 +957,7 @@ async def google_auth_url():
     params = {
         "response_type": "code",
         "client_id": GOOGLE_CLIENT_ID,
-        "redirect_uri": GOOGLE_REDIRECT_URI,
+        "redirect_uri": redirect_uri,
         "scope": " ".join(scopes),
         "access_type": "offline",
         "prompt": "consent",
@@ -936,15 +967,71 @@ async def google_auth_url():
     
     return {
         "url": auth_url,
-        "redirect_uri": GOOGLE_REDIRECT_URI,
-        "instructions": "Open the URL, grant access, then you'll be redirected to the callback URL. Copy the 'code' parameter from the redirect URL and call /auth/google/callback with it."
+        "redirect_uri": redirect_uri,
+        "instructions": "Open the URL, grant access. For Desktop apps, you'll be redirected to a blank page with 'code' in the URL. Copy that code and use /auth/google/callback to exchange it for tokens."
     }
+
+
+# ── Google Connector Debug Endpoints ─────────────────────────────────────────────
+@app.get("/debug/connectors")
+async def list_connectors():
+    """List all registered connectors."""
+    from app.connectors.registry import ConnectorRegistry
+    registry = ConnectorRegistry()
+    connectors = registry.list_connectors()
+    return {"connectors": connectors}
+
+
+@app.get("/debug/gmail/inbox")
+async def test_gmail_inbox():
+    """Test Gmail connector - read inbox."""
+    from app.connectors.registry import ConnectorRegistry
+    registry = ConnectorRegistry()
+    gmail = registry.get("gmail")
+    if not gmail:
+        return JSONResponse({"error": "Gmail connector not found"}, status_code=500)
+    
+    result = gmail.read_inbox(max_results=5)
+    return {"success": result.success, "data": result.data, "error": result.error}
+
+
+@app.post("/debug/gmail/send")
+async def test_gmail_send(body: dict):
+    """Test Gmail connector - send email."""
+    from app.connectors.registry import ConnectorRegistry
+    registry = ConnectorRegistry()
+    gmail = registry.get("gmail")
+    if not gmail:
+        return JSONResponse({"error": "Gmail connector not found"}, status_code=500)
+    
+    to_email = body.get("to", "")
+    subject = body.get("subject", "")
+    email_body = body.get("body", "")
+    
+    if not to_email or not subject:
+        return JSONResponse({"error": "Missing to or subject"}, status_code=400)
+    
+    result = gmail.send_email(to=to_email, subject=subject, body=email_body)
+    return {"success": result.success, "data": result.data, "error": result.error}
+
+
+@app.get("/debug/calendar/events")
+async def test_calendar_events():
+    """Test Calendar connector - get events."""
+    from app.connectors.registry import ConnectorRegistry
+    registry = ConnectorRegistry()
+    calendar = registry.get("calendar")
+    if not calendar:
+        return JSONResponse({"error": "Calendar connector not found"}, status_code=500)
+    
+    result = calendar.upcoming_events(max_results=5)
+    return {"success": result.success, "data": result.data, "error": result.error}
 
 
 @app.post("/auth/google/callback")
 async def google_auth_callback(body: dict):
     """Exchange authorization code for tokens."""
-    from config import GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, GOOGLE_REDIRECT_URI, GOOGLE_TOKEN_FILE
+    from config import GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, GOOGLE_TOKEN_FILE
     import requests
     
     code = body.get("code", "").strip()
@@ -954,6 +1041,9 @@ async def google_auth_callback(body: dict):
     if not GOOGLE_CLIENT_ID or not GOOGLE_CLIENT_SECRET:
         return JSONResponse({"error": "Google OAuth not configured"}, status_code=400)
     
+    # Desktop app uses loopback
+    redirect_uri = os.getenv("GOOGLE_REDIRECT_URI", "").strip() or "http://localhost"
+    
     try:
         # Exchange code for tokens
         data = {
@@ -961,7 +1051,7 @@ async def google_auth_callback(body: dict):
             "code": code,
             "client_id": GOOGLE_CLIENT_ID,
             "client_secret": GOOGLE_CLIENT_SECRET,
-            "redirect_uri": GOOGLE_REDIRECT_URI,
+            "redirect_uri": redirect_uri,
         }
         
         response = requests.post(

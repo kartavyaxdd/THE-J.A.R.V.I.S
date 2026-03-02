@@ -318,8 +318,28 @@ class BaseConnector(ABC):
     
     def _setup_auth(self):
         """Setup authentication handler based on config."""
-        # This will be implemented with auth handlers
-        pass
+        if self.config.auth_type == AuthType.NONE:
+            return
+        
+        if self.config.auth_type == AuthType.OAUTH2:
+            from app.connectors.auth import OAuth2Auth, OAuth2Config
+            # Create OAuth2 config from auth_config dict
+            oauth_cfg = OAuth2Config(
+                client_id=self.config.auth_config.get("client_id", ""),
+                client_secret=self.config.auth_config.get("client_secret", ""),
+                token_url=self.config.auth_config.get("token_url", ""),
+                authorization_url=self.config.auth_config.get("authorization_url"),
+                redirect_uri=self.config.auth_config.get("redirect_uri"),
+                scope=self.config.auth_config.get("scope"),
+                access_token=self.config.auth_config.get("access_token"),
+                refresh_token=self.config.auth_config.get("refresh_token"),
+                token_expires_at=self.config.auth_config.get("token_expires_at"),
+            )
+            self._auth_handler = OAuth2Auth(oauth_cfg)
+            return
+        
+        # Other auth types can be added here
+        logger.warning(f"Auth type {self.config.auth_type} not fully implemented in BaseConnector")
     
     def register_action(self, action: ConnectorAction):
         """Register an action for this connector."""
