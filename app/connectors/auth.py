@@ -181,7 +181,7 @@ class OAuth2Auth(AuthHandler):
     
     def is_expired(self) -> bool:
         """Check if access token has expired."""
-        if not self._expires_at:
+        if self._expires_at is None:
             return False
         # Add 60 second buffer
         return time.time() >= (self._expires_at - 60)

@@ -215,6 +215,9 @@ Rules:
                 model_task="fast"
             )
             
+            if not response:
+                return {"status": "error", "output": "", "error": "Failed to generate reply"}
+            
             # Extract email from "to" if it's a name
             if "@" not in to_email:
                 to_email = f"{to_email.lower().replace(' ', '')}@gmail.com"
@@ -268,9 +271,13 @@ class ApproveDraftTool(Tool):
         from app.services.email_draft_manager import get_draft_manager
         dm = get_draft_manager()
         
-        # Get most recent draft for session
         session_id = kwargs.get("session_id", "default")
-        draft = dm.get_draft(session_id)
+        draft_id = kwargs.get("draft_id")
+        
+        if draft_id:
+            draft = dm.get_draft_by_id(draft_id)
+        else:
+            draft = dm.get_draft(session_id)
         
         if not draft:
             return {"status": "error", "output": "", "error": "No pending draft found"}
@@ -323,7 +330,12 @@ class DiscardDraftTool(Tool):
         dm = get_draft_manager()
         
         session_id = kwargs.get("session_id", "default")
-        draft = dm.get_draft(session_id)
+        draft_id = kwargs.get("draft_id")
+        
+        if draft_id:
+            draft = dm.get_draft_by_id(draft_id)
+        else:
+            draft = dm.get_draft(session_id)
         
         if not draft:
             return {"status": "error", "output": "", "error": "No pending draft to discard"}

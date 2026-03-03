@@ -204,6 +204,10 @@ Keep it concise (2 sentences)."""
                 model_task="fast"
             )
             
+            if not response:
+                logger.debug("Auto-draft: LLM returned empty response")
+                return None
+            
             # Save as draft
             dm = get_draft_manager()
             draft_id = dm.create_draft(

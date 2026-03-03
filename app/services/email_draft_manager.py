@@ -89,10 +89,17 @@ class DraftManager:
     
     def get_draft(self, session_id: str) -> Optional[Dict]:
         """Get the most recent draft for a session."""
-        for draft_id, draft in reversed(list(self._drafts.items())):
+        drafts_by_time = []
+        for draft_id, draft in self._drafts.items():
             if draft.get("session_id") == session_id:
-                return {"id": draft_id, **draft}
-        return None
+                drafts_by_time.append((draft_id, draft))
+        
+        if not drafts_by_time:
+            return None
+        
+        drafts_by_time.sort(key=lambda x: x[1].get("created_at", ""), reverse=True)
+        draft_id, draft = drafts_by_time[0]
+        return {"id": draft_id, **draft}
     
     def get_draft_by_id(self, draft_id: str) -> Optional[Dict]:
         """Get draft by ID."""
