@@ -24,8 +24,9 @@ import {
   History,
   Monitor,
 } from "lucide-react";
-import { agentStream, chatSessions, type AgentStreamCallbacks, emailDrafts, type EmailDraft } from "@/lib/api";
+import { agentStream, chatSessions, type AgentStreamCallbacks, emailDrafts, type EmailDraft, settings as settingsApi } from "@/lib/api";
 import { EmailDraftModal } from "../components/EmailDraftModal";
+import { VoiceCallManager, type VoiceRuntimeState } from "@/lib/voiceCallManager";
 
 interface ThinkingStep {
   id: string;
@@ -290,6 +291,7 @@ export function Chat() {
   const [isTyping, setIsTyping] = useState(false);
   const [ttsEnabled, setTtsEnabled] = useState(false);
   const [micActive, setMicActive] = useState(false);
+  const [voiceState, setVoiceState] = useState<VoiceRuntimeState>("off");
   const [attachedImage, setAttachedImage] = useState<string | null>(null);
   const [currentActivity, setCurrentActivity] = useState<string | null>(null);
   const [sessionId, setSessionId] = useState<string | null>(null);
@@ -310,14 +312,37 @@ export function Chat() {
   const pendingTextRef = useRef("");
   const audioQueueRef = useRef<HTMLAudioElement[]>([]);
   const playingRef = useRef(false);
+  const currentAudioRef = useRef<HTMLAudioElement | null>(null);
+  const voiceManagerRef = useRef<VoiceCallManager | null>(null);
 
   const playNextAudio = useCallback(() => {
     const q = audioQueueRef.current;
-    if (q.length === 0) { playingRef.current = false; return; }
+    if (q.length === 0) {
+      playingRef.current = false;
+      currentAudioRef.current = null;
+      return;
+    }
     playingRef.current = true;
     const a = q.shift()!;
-    a.onended = () => playNextAudio();
+    currentAudioRef.current = a;
+    a.onended = () => {
+      currentAudioRef.current = null;
+      playNextAudio();
+    };
     a.play().catch(() => playNextAudio());
+  }, []);
+
+  const stopAudioPlayback = useCallback(() => {
+    try {
+      if (currentAudioRef.current) {
+        currentAudioRef.current.pause();
+        currentAudioRef.current.currentTime = 0;
+        currentAudioRef.current.src = "";
+      }
+    } catch {}
+    currentAudioRef.current = null;
+    audioQueueRef.current = [];
+    playingRef.current = false;
   }, []);
 
   const scrollToBottom = useCallback(() => {
@@ -325,6 +350,13 @@ export function Chat() {
   }, []);
 
   useEffect(() => { scrollToBottom(); }, [messages, isTyping, currentActivity, scrollToBottom]);
+
+  useEffect(() => {
+    return () => {
+      voiceManagerRef.current?.stop();
+      voiceManagerRef.current = null;
+    };
+  }, []);
 
   useEffect(() => {
     if (textareaRef.current) {
@@ -340,8 +372,18 @@ export function Chat() {
     const checkDrafts = async () => {
       try {
         const data = await emailDrafts.list();
-        if (mounted && data.drafts?.length > 0) {
-          setHasDrafts(true);
+        if (!mounted) return;
+
+        const hasPending = (data.drafts?.length ?? 0) > 0;
+        setHasDrafts(hasPending);
+
+        // If modal is open for a draft that no longer exists, close it.
+        if (showDraftModal && currentDraft) {
+          const exists = (data.drafts || []).some((d) => d.id === currentDraft.id);
+          if (!exists) {
+            setShowDraftModal(false);
+            setCurrentDraft(null);
+          }
         }
       } catch (e) {
         console.error("Draft check failed:", e);
@@ -350,7 +392,7 @@ export function Chat() {
     checkDrafts();
     const interval = setInterval(checkDrafts, 5000); // Check every 5 seconds
     return () => { mounted = false; clearInterval(interval); };
-  }, []);
+  }, [showDraftModal, currentDraft]);
 
   const handleViewDraft = async () => {
     try {
@@ -358,6 +400,10 @@ export function Chat() {
       if (data.drafts?.length > 0) {
         setCurrentDraft(data.drafts[0]);
         setShowDraftModal(true);
+      } else {
+        setHasDrafts(false);
+        setCurrentDraft(null);
+        setShowDraftModal(false);
       }
     } catch {}
   };
@@ -557,6 +603,89 @@ export function Chat() {
 
   const hasMessages = messages.length > 0;
 
+  const toggleVoiceCall = async () => {
+    if (micActive) {
+      stopAudioPlayback();
+      voiceManagerRef.current?.stop();
+      voiceManagerRef.current = null;
+      setMicActive(false);
+      setVoiceState("off");
+      setCurrentActivity(null);
+      return;
+    }
+
+    const mgr = new VoiceCallManager({
+      onState: (s) => {
+        setVoiceState(s);
+        if (s === "idle") setCurrentActivity("Listening for wake word…");
+        else if (s === "wake") setCurrentActivity("Wake word detected.");
+        else if (s === "listening") setCurrentActivity("Listening…");
+        else if (s === "processing") setCurrentActivity("Processing voice command…");
+        else if (s === "speaking") setCurrentActivity("Speaking…");
+        else if (s === "reconnecting") setCurrentActivity("Reconnecting voice…");
+        else if (s === "off") {
+          stopAudioPlayback();
+          setCurrentActivity(null);
+          setMicActive(false);
+          voiceManagerRef.current?.stop();
+          voiceManagerRef.current = null;
+        }
+      },
+      onEvent: (ev) => {
+        if (ev.type === "final_transcript" && ev.text && !ev.deduped) {
+          setMessages((prev) => [
+            ...prev,
+            { id: `vu-${Date.now()}`, role: "user", content: ev.text, timestamp: new Date() },
+          ]);
+        } else if (ev.type === "response_text" && ev.text) {
+          setMessages((prev) => [
+            ...prev,
+            { id: `va-${Date.now()}`, role: "assistant", content: ev.text, timestamp: new Date() },
+          ]);
+        } else if (ev.type === "audio_chunk" && ev.audio) {
+          const audio = new Audio(`data:audio/mp3;base64,${ev.audio}`);
+          audioQueueRef.current.push(audio);
+          if (!playingRef.current) playNextAudio();
+        } else if (ev.type === "interrupted") {
+          stopAudioPlayback();
+        }
+      },
+      onError: (message) => {
+        setVoiceState("error");
+        setCurrentActivity(`Voice error: ${message}`);
+      },
+    });
+
+    try {
+      await mgr.start();
+      voiceManagerRef.current = mgr;
+      setMicActive(true);
+    } catch {
+      mgr.stop();
+      setMicActive(false);
+    }
+  };
+
+  useEffect(() => {
+    let cancelled = false;
+    const maybeAutoStart = async () => {
+      try {
+        const payload = await settingsApi.get();
+        const s = payload?.settings || payload || {};
+        if (cancelled) return;
+        if (s.voice_enabled && s.auto_listen && !micActive) {
+          await toggleVoiceCall();
+        }
+      } catch {
+        // ignore settings fetch failure for voice autostart
+      }
+    };
+    maybeAutoStart();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
   return (
     <div className="h-full flex flex-col">
       {/* Sub-header: Mode switch + History */}
@@ -691,7 +820,7 @@ export function Chat() {
               <div className="absolute right-2 bottom-1.5 flex items-center gap-0.5">
                 <input ref={fileInputRef} type="file" accept="image/*" className="hidden" onChange={handleFileChange} />
                 <button onClick={handleImageAttach} className="p-1.5 text-white/15 hover:text-white/35 transition-colors rounded-lg hover:bg-white/[0.03]"><Paperclip className="w-3.5 h-3.5" /></button>
-                <button onClick={() => setMicActive((v) => !v)} className={`p-1.5 rounded-lg transition-colors ${micActive ? "text-[#FF6B6B] bg-[#FF6B6B]/10" : "text-white/15 hover:text-white/35 hover:bg-white/[0.03]"}`}>
+                <button onClick={toggleVoiceCall} className={`p-1.5 rounded-lg transition-colors ${micActive ? "text-[#FF6B6B] bg-[#FF6B6B]/10" : "text-white/15 hover:text-white/35 hover:bg-white/[0.03]"}`}>
                   {micActive ? <MicOff className="w-3.5 h-3.5" /> : <Mic className="w-3.5 h-3.5" />}
                 </button>
                 <button onClick={() => setTtsEnabled((v) => !v)} className={`p-1.5 rounded-lg transition-colors ${ttsEnabled ? "text-[#4ECDC4] bg-[#4ECDC4]/10" : "text-white/15 hover:text-white/35 hover:bg-white/[0.03]"}`}>
@@ -712,6 +841,7 @@ export function Chat() {
           <div className="flex items-center justify-between mt-1.5 px-1">
             <div className="flex items-center gap-2">
               <span className="text-[9px] text-white/10">{mode === "general" ? "General Mode" : "Realtime Mode"}</span>
+              {micActive && <span className="text-[9px] text-[#FF6B6B]/55">Voice: {voiceState}</span>}
               {mode === "realtime" && (
                 <span className="text-[9px] text-[#4ECDC4]/30 flex items-center gap-1"><Globe className="w-2.5 h-2.5" />Web search active</span>
               )}

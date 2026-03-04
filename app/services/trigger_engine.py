@@ -4,9 +4,10 @@ import logging
 import re
 import time
 import threading
+import traceback
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Set, Union
+from typing import Any, Callable, Dict, List, Optional, Set, Union, Tuple
 from dataclasses import dataclass, field, asdict
 from enum import Enum
 import hashlib
@@ -18,6 +19,7 @@ logger = logging.getLogger("J.A.R.V.I.S")
 TRIGGERS_DIR = BASE_DIR / "database" / "triggers"
 TRIGGERS_FILE = TRIGGERS_DIR / "triggers.json"
 HISTORY_FILE = TRIGGERS_DIR / "history.json"
+METRICS_FILE = TRIGGERS_DIR / "metrics.json"
 
 
 class TriggerSource(str, Enum):

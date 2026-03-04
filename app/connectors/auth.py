@@ -331,6 +331,24 @@ class OAuth2Auth(AuthHandler):
             logger.info(f"OAuth tokens loaded from {token_path}")
         except Exception as e:
             logger.debug(f"Failed to load OAuth tokens: {e}")
+
+    def reload_tokens_from_file(self) -> bool:
+        """
+        Force reload tokens from configured token file.
+        Useful when callback endpoint updates token file while app is running.
+        """
+        if not self.config.token_file_path:
+            return False
+        before = (self._access_token, self._refresh_token, self._expires_at)
+        self._load_tokens_from_file()
+        after = (self._access_token, self._refresh_token, self._expires_at)
+        return before != after
+
+    def invalidate_access_token(self):
+        """Drop in-memory access token so next request forces refresh/reload path."""
+        with self._lock:
+            self._access_token = None
+            self.config.access_token = None
     
     def get_authorization_url(self, state: Optional[str] = None) -> str:
         """

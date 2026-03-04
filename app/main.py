@@ -23,7 +23,7 @@ import edge_tts
 
 import hashlib
 import math
-from config import VOICE_TTS_VOICE, CHATS_DATA_DIR, BASE_DIR, JARVIS_PIN, CROSS_DEVICE_CODE, PC_COMMAND_CODE, SOUL_DATA_DIR
+from config import VOICE_TTS_VOICE, VOICE_WAKE_WORD, CHATS_DATA_DIR, BASE_DIR, JARVIS_PIN, CROSS_DEVICE_CODE, PC_COMMAND_CODE, SOUL_DATA_DIR
 from app.services.usage_tracker import UsageTracker
 from fastapi.responses import JSONResponse
 
@@ -174,6 +174,7 @@ from app.services.document_ingestion_service import DocumentIngestionService
 from app.services.tts_service import TTSService
 from app.services.voice_service import VoiceService
 from app.services.vad_service import VADService
+from app.services.browser_voice_call import BrowserVoiceCallSession, BrowserVoiceSettings
 from app.services.reminder_service import ReminderService
 from app.services.telegram_service import TelegramService
 from app.services.telegram_bot_service import TelegramBotService
@@ -1166,6 +1167,26 @@ async def google_auth_callback(body: dict):
         # Save tokens
         GOOGLE_TOKEN_FILE.parent.mkdir(parents=True, exist_ok=True)
         GOOGLE_TOKEN_FILE.write_text(json.dumps(token_data, indent=2))
+
+        # Hot-apply tokens to live Gmail/Calendar connectors (no restart required).
+        try:
+            from app.connectors.registry import ConnectorRegistry
+            registry = ConnectorRegistry()
+            for connector_name in ("gmail", "calendar"):
+                conn = registry.get(connector_name)
+                if not conn:
+                    continue
+                auth_handler = getattr(conn, "_auth_handler", None)
+                if not auth_handler:
+                    continue
+                # Update in-memory auth fields immediately.
+                if hasattr(auth_handler, "_update_tokens"):
+                    auth_handler._update_tokens(token_data)
+                elif hasattr(auth_handler, "reload_tokens_from_file"):
+                    auth_handler.reload_tokens_from_file()
+                logger.info(f"Hot-applied Google OAuth tokens to connector: {connector_name}")
+        except Exception as e:
+            logger.warning(f"Failed to hot-apply Google tokens to live connectors: {e}")
         
         logger.info("Google OAuth tokens saved successfully")
         
@@ -2847,41 +2868,111 @@ async def voice_status():
     return voice_service.get_status()
 
 
-@app.websocket("/voice/ws")
-async def voice_websocket(websocket: WebSocket):
+async def _voice_call_handler(websocket: WebSocket, deprecated_alias: bool = False):
     """
-    WebSocket for real-time voice events.
-    Clients connect here to receive state changes, transcripts, and TTS text.
+    Browser microphone voice call protocol.
+    Supports start/stop/audio_chunk/interrupt and emits state + transcript + TTS events.
     """
     await websocket.accept()
 
-    event_queue: asyncio.Queue = asyncio.Queue()
-    loop = asyncio.get_event_loop()
+    if not voice_service or not stt_service or not agent_service:
+        await websocket.send_json({"type": "error", "message": "Voice dependencies are not initialized"})
+        await websocket.close(code=1011)
+        return
 
-    def on_event(event):
-        """Called from voice_service background thread -- schedule into event loop."""
-        try:
-            loop.call_soon_threadsafe(event_queue.put_nowait, event)
-        except Exception:
-            pass
+    if deprecated_alias:
+        await websocket.send_json({"type": "warning", "message": "/voice/ws is deprecated; use /voice/call"})
 
-    if voice_service:
-        voice_service.add_event_callback(on_event)
+    settings_svc = SettingsService.get()
+    settings = BrowserVoiceSettings(
+        wake_word=(settings_svc.get_value("wake_word", VOICE_WAKE_WORD) or VOICE_WAKE_WORD).strip().lower(),
+        silence_ms=int(settings_svc.get_value("voice_silence_ms", 1000) or 1000),
+        continuous_mode=bool(settings_svc.get_value("voice_continuous_mode", True)),
+    )
+
+    session = BrowserVoiceCallSession(
+        send_event=websocket.send_json,
+        agent_service=agent_service,
+        stt_service=stt_service,
+        voice_service=voice_service,
+        settings=settings,
+        session_id=f"voice_call_{int(time.time())}",
+    )
+
+    await websocket.send_json(
+        {
+            "type": "ready",
+            "settings": {
+                "wake_word": settings.wake_word,
+                "voice_silence_ms": settings.silence_ms,
+                "voice_continuous_mode": settings.continuous_mode,
+            },
+        }
+    )
 
     try:
         while True:
             try:
-                event = await asyncio.wait_for(event_queue.get(), timeout=30.0)
-                await websocket.send_json(event)
+                msg = await asyncio.wait_for(websocket.receive(), timeout=30.0)
             except asyncio.TimeoutError:
                 await websocket.send_json({"type": "ping"})
-            except WebSocketDisconnect:
+                continue
+
+            msg_type = msg.get("type")
+            if msg_type == "websocket.disconnect":
                 break
-    except Exception:
+
+            if "text" in msg and msg["text"]:
+                try:
+                    data = json.loads(msg["text"])
+                except Exception:
+                    await websocket.send_json({"type": "error", "message": "Malformed JSON message"})
+                    continue
+
+                event_type = str(data.get("type") or "").strip().lower()
+                if event_type == "start":
+                    await session.start()
+                elif event_type == "stop":
+                    await session.stop()
+                elif event_type == "interrupt":
+                    await session.interrupt()
+                elif event_type == "audio_chunk":
+                    audio_b64 = data.get("audio") or ""
+                    if not audio_b64:
+                        continue
+                    try:
+                        audio_bytes = base64.b64decode(audio_b64)
+                    except Exception:
+                        await websocket.send_json({"type": "error", "message": "Invalid audio chunk encoding"})
+                        continue
+                    await session.handle_audio_chunk(audio_bytes)
+                else:
+                    await websocket.send_json({"type": "error", "message": f"Unknown client event: {event_type}"})
+                continue
+
+            if "bytes" in msg and msg["bytes"]:
+                # Optional raw-bytes fallback for future clients.
+                await session.handle_audio_chunk(msg["bytes"])
+    except WebSocketDisconnect:
         pass
+    except Exception as e:
+        logger.warning("Voice call socket error: %s", e)
+        try:
+            await websocket.send_json({"type": "error", "message": f"WebSocket down: {e}"})
+        except Exception:
+            pass
     finally:
-        if voice_service:
-            voice_service.remove_event_callback(on_event)
+        await session.stop()
+
+
+@app.websocket("/voice/call")
+async def voice_call_websocket(websocket: WebSocket):
+    await _voice_call_handler(websocket, deprecated_alias=False)
+
+
+@app.websocket("/voice/ws")
+async def voice_websocket(websocket: WebSocket):
+    await _voice_call_handler(websocket, deprecated_alias=True)
 
 
 
@@ -3404,31 +3495,7 @@ async def trigger_background_check():
 
 
 # ------------------------------------------------------------
-# FRONTEND — serve the React SPA from "new frontend/dist"
-# (falls back to the old vanilla "frontend/" if React build missing)
-# ------------------------------------------------------------
-_REACT_DIR = Path(__file__).resolve().parent.parent / "new frontend" / "dist"
-_LEGACY_DIR = Path(__file__).resolve().parent.parent / "frontend"
-_FRONTEND_DIR = _REACT_DIR if _REACT_DIR.is_dir() else _LEGACY_DIR
-
-@app.get("/", include_in_schema=False)
-async def serve_frontend_root():
-    return FileResponse(_FRONTEND_DIR / "index.html")
-
-if _FRONTEND_DIR.is_dir():
-    app.mount("/assets", StaticFiles(directory=str(_FRONTEND_DIR / "assets")), name="frontend-assets")
-
-    @app.get("/{full_path:path}", include_in_schema=False)
-    async def spa_fallback(full_path: str):
-        """SPA catch-all: return index.html for client-side routes."""
-        file = _FRONTEND_DIR / full_path
-        if file.is_file():
-            return FileResponse(file)
-        return FileResponse(_FRONTEND_DIR / "index.html")
-
-
-# ------------------------------------------------------------
-# TRIGGER ENGINE ENDPOINTS
+# TRIGGER ENGINE ENDPOINTS (Must be BEFORE frontend catch-all)
 # ------------------------------------------------------------
 trigger_engine = None
 
@@ -3602,6 +3669,31 @@ async def create_trigger_nl(body: dict):
         }, status_code=400)
     
     return {"ok": True, "trigger": asdict(trigger)}
+
+
+# ------------------------------------------------------------
+# FRONTEND — serve the React SPA from "new frontend/dist"
+# (falls back to the old vanilla "frontend/" if React build missing)
+# MUST BE LAST - catch-all routes
+# ------------------------------------------------------------
+_REACT_DIR = Path(__file__).resolve().parent.parent / "new frontend" / "dist"
+_LEGACY_DIR = Path(__file__).resolve().parent.parent / "frontend"
+_FRONTEND_DIR = _REACT_DIR if _REACT_DIR.is_dir() else _LEGACY_DIR
+
+@app.get("/", include_in_schema=False)
+async def serve_frontend_root():
+    return FileResponse(_FRONTEND_DIR / "index.html")
+
+if _FRONTEND_DIR.is_dir():
+    app.mount("/assets", StaticFiles(directory=str(_FRONTEND_DIR / "assets")), name="frontend-assets")
+
+@app.get("/{full_path:path}", include_in_schema=False)
+async def spa_fallback(full_path: str):
+    """SPA catch-all: return index.html for client-side routes."""
+    file = _FRONTEND_DIR / full_path
+    if file.is_file():
+        return FileResponse(file)
+    return FileResponse(_FRONTEND_DIR / "index.html")
 
 
 # ------------------------------------------------------------

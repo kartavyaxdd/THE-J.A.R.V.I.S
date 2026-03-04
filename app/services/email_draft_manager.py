@@ -7,12 +7,14 @@ Manages pending email drafts for user approval before sending.
 import json
 import logging
 from pathlib import Path
-from typing import Dict, Optional
-from datetime import datetime
+from typing import Dict, Optional, Any
+from datetime import datetime, timedelta
 
 logger = logging.getLogger("J.A.R.V.I.S")
 
 DRAFTS_FILE = Path("database/pending_email_drafts.json")
+MAX_DRAFT_AGE_DAYS = 14
+MAX_TOTAL_DRAFTS = 200
 
 
 class DraftManager:
@@ -47,18 +49,86 @@ class DraftManager:
         if DRAFTS_FILE.exists():
             try:
                 with open(DRAFTS_FILE) as f:
-                    self._drafts = json.load(f)
+                    loaded = json.load(f)
+                self._drafts = loaded if isinstance(loaded, dict) else {}
             except Exception:
                 self._drafts = {}
+        else:
+            self._drafts = {}
+
+        self._sanitize_and_prune()
     
     def _save(self):
         """Save drafts to disk."""
         try:
+            self._sanitize_and_prune()
             DRAFTS_FILE.parent.mkdir(parents=True, exist_ok=True)
             with open(DRAFTS_FILE, "w") as f:
                 json.dump(self._drafts, f, indent=2)
         except Exception as e:
             logger.warning(f"Failed to save drafts: {e}")
+
+    def _sanitize_and_prune(self):
+        """Normalize draft records and remove stale/invalid entries."""
+        now = datetime.now()
+        oldest_allowed = now - timedelta(days=MAX_DRAFT_AGE_DAYS)
+        sanitized: Dict[str, Dict[str, Any]] = {}
+
+        for draft_id, draft in self._drafts.items():
+            if not isinstance(draft_id, str) or not isinstance(draft, dict):
+                continue
+
+            to = str(draft.get("to") or "").strip()
+            subject = str(draft.get("subject") or "").strip()
+            body = str(draft.get("body") or "").strip()
+            if not to or not subject or not body:
+                continue
+
+            created_raw = str(draft.get("created_at") or "").strip()
+            try:
+                created_dt = datetime.fromisoformat(created_raw) if created_raw else now
+            except ValueError:
+                created_dt = now
+
+            if created_dt < oldest_allowed:
+                continue
+
+            sanitized[draft_id] = {
+                "session_id": str(draft.get("session_id") or "default"),
+                "to": to,
+                "subject": subject,
+                "body": body,
+                "original_email": str(draft.get("original_email") or ""),
+                "created_at": created_dt.isoformat(),
+            }
+
+        # Keep the newest N drafts to avoid unbounded state growth.
+        ordered = sorted(
+            sanitized.items(),
+            key=lambda item: item[1].get("created_at", ""),
+            reverse=True,
+        )
+        self._drafts = dict(ordered[:MAX_TOTAL_DRAFTS])
+
+    def _find_duplicate_draft(
+        self,
+        session_id: str,
+        to: str,
+        subject: str,
+        body: str,
+        original_email: str,
+    ) -> Optional[str]:
+        """Return matching draft_id if an identical draft already exists."""
+        for draft_id, draft in self._drafts.items():
+            if (
+                draft.get("session_id") == session_id
+                and draft.get("to") == to
+                and draft.get("subject") == subject
+                and draft.get("body") == body
+                and draft.get("original_email", "") == original_email
+            ):
+                return draft_id
+        return None
     
     def create_draft(
         self,
@@ -71,7 +141,21 @@ class DraftManager:
         """
         Create a pending draft. Returns draft_id.
         """
-        draft_id = f"draft_{datetime.now().strftime('%Y%m%d%H%M%S')}"
+        session_id = (session_id or "default").strip() or "default"
+        to = (to or "").strip()
+        subject = (subject or "").strip()
+        body = (body or "").strip()
+        original_email = original_email or ""
+
+        duplicate_id = self._find_duplicate_draft(session_id, to, subject, body, original_email)
+        if duplicate_id:
+            logger.info(f"Draft duplicate detected; reusing {duplicate_id} for session {session_id}")
+            return duplicate_id
+
+        # Keep one active draft per session so old drafts do not keep resurfacing in UI.
+        self.clear_session(session_id)
+
+        draft_id = f"draft_{datetime.now().strftime('%Y%m%d%H%M%S%f')}"
         
         self._drafts[draft_id] = {
             "session_id": session_id,
@@ -131,10 +215,12 @@ class DraftManager:
     
     def list_drafts(self, session_id: str = None) -> list:
         """List all drafts, optionally filtered by session."""
+        self._sanitize_and_prune()
         drafts = []
         for draft_id, draft in self._drafts.items():
             if session_id is None or draft.get("session_id") == session_id:
                 drafts.append({"id": draft_id, **draft})
+        drafts.sort(key=lambda d: d.get("created_at", ""), reverse=True)
         return drafts
     
     def clear_session(self, session_id: str):

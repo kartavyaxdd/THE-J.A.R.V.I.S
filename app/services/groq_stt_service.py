@@ -81,7 +81,11 @@ class GroqSTTService:
         Returns:
             Tuple of (transcribed_text, detected_language, inference_time_ms)
         """
-        wav_bytes = self._pcm_to_wav(audio_data, sample_rate)
+        # Preprocess to improve recognition on noisy/quiet mic captures.
+        pcm = np.frombuffer(audio_data, dtype=np.int16).astype(np.float32) / 32768.0
+        processed = self._preprocess_audio(pcm, sample_rate)
+        pcm_proc = (processed * 32767.0).astype(np.int16).tobytes()
+        wav_bytes = self._pcm_to_wav(pcm_proc, sample_rate)
         return self._transcribe_upload(("audio.wav", wav_bytes, "audio/wav"))
 
     def transcribe_file(self, file_path: str) -> Tuple[str, str, float]:
@@ -156,7 +160,13 @@ class GroqSTTService:
 
         return None
 
-    def transcribe_numpy(self, audio: np.ndarray, sample_rate: int = VOICE_SAMPLE_RATE) -> Tuple[str, str, float]:
+    def transcribe_numpy(
+        self,
+        audio: np.ndarray,
+        sample_rate: int = VOICE_SAMPLE_RATE,
+        language_hint: Optional[str] = None,
+        prompt: Optional[str] = None,
+    ) -> Tuple[str, str, float]:
         """
         Transcribe numpy array audio to text.
         
@@ -167,11 +177,21 @@ class GroqSTTService:
         Returns:
             Tuple of (transcribed_text, detected_language, inference_time_ms)
         """
-        # Convert float32 to int16
-        pcm_data = (audio * 32767).astype(np.int16).tobytes()
-        return self.transcribe(pcm_data, sample_rate)
+        processed = self._preprocess_audio(audio, sample_rate)
+        pcm_data = (processed * 32767.0).astype(np.int16).tobytes()
+        wav_bytes = self._pcm_to_wav(pcm_data, sample_rate)
+        return self._transcribe_upload(
+            ("audio.wav", wav_bytes, "audio/wav"),
+            language_override=language_hint,
+            prompt=prompt,
+        )
 
-    def _transcribe_upload(self, upload_tuple) -> Tuple[str, str, float]:
+    def _transcribe_upload(
+        self,
+        upload_tuple,
+        language_override: Optional[str] = None,
+        prompt: Optional[str] = None,
+    ) -> Tuple[str, str, float]:
         """
         Internal transcription routine with API-key rotation.
         upload_tuple: (filename, bytes, mime_type)
@@ -186,20 +206,52 @@ class GroqSTTService:
 
             try:
                 client = self._get_client()
-                response = client.audio.transcriptions.create(
-                    file=upload_tuple,
-                    model=self._model,
-                    language=self._language,
-                    temperature=self._temperature,
-                    response_format="verbose_json",
-                )
+                req = {
+                    "file": upload_tuple,
+                    "model": self._model,
+                    "language": language_override or self._language,
+                    "temperature": self._temperature,
+                    "response_format": "verbose_json",
+                }
+                if prompt:
+                    req["prompt"] = prompt
+                response = client.audio.transcriptions.create(**req)
 
                 elapsed_ms = (time.time() - t0) * 1000
-                text = response.text.strip() if response.text else ""
-                language = response.language if hasattr(response, "language") else "en"
+                text = (response.text or "").strip() if hasattr(response, "text") else ""
+                language = response.language if hasattr(response, "language") else (language_override or "en")
+                # Fallback parse shape when provider ignores verbose_json.
+                if not text and isinstance(response, dict):
+                    text = str(response.get("text", "")).strip()
+                    language = str(response.get("language") or language)
                 logger.info("STT transcription: %.0fms | lang=%s | chars=%d", elapsed_ms, language, len(text))
                 return text, language, elapsed_ms
             except Exception as e:
+                # Some backends may reject verbose_json; fallback to json once per key.
+                if "response_format" in str(e).lower() and "verbose_json" in str(e).lower():
+                    try:
+                        client = self._get_client()
+                        req = {
+                            "file": upload_tuple,
+                            "model": self._model,
+                            "language": language_override or self._language,
+                            "temperature": self._temperature,
+                            "response_format": "json",
+                        }
+                        if prompt:
+                            req["prompt"] = prompt
+                        response = client.audio.transcriptions.create(**req)
+                        elapsed_ms = (time.time() - t0) * 1000
+                        text = (response.text or "").strip() if hasattr(response, "text") else ""
+                        language = language_override or self._language or "en"
+                        if isinstance(response, dict):
+                            text = str(response.get("text") or text).strip()
+                            language = str(response.get("language") or language)
+                        logger.info("STT transcription(json): %.0fms | lang=%s | chars=%d", elapsed_ms, language, len(text))
+                        return text, language, elapsed_ms
+                    except Exception as inner:
+                        e = inner
+
                 last_error = e
                 error_str = str(e).lower()
                 if "429" in error_str or "rate limit" in error_str:
@@ -226,12 +278,98 @@ class GroqSTTService:
         
         return wav_buffer.getvalue()
 
-    def auto_transcribe(self, audio: np.ndarray, sample_rate: int = VOICE_SAMPLE_RATE) -> Tuple[str, str]:
+    def _preprocess_audio(self, audio: np.ndarray, sample_rate: int) -> np.ndarray:
+        """
+        Lightweight speech-oriented preprocessing:
+        - mono cast
+        - DC offset removal
+        - pre-emphasis
+        - silence trim with margins
+        - safe peak normalization
+        """
+        if audio is None:
+            return np.zeros(0, dtype=np.float32)
+
+        a = np.asarray(audio, dtype=np.float32).flatten()
+        if a.size == 0:
+            return a
+
+        # Hard clip to valid range.
+        a = np.clip(a, -1.0, 1.0)
+
+        # Remove DC bias.
+        a = a - float(np.mean(a))
+
+        # Pre-emphasis to improve consonant clarity in noisy clips.
+        if a.size > 1:
+            a = np.append(a[0], a[1:] - 0.97 * a[:-1]).astype(np.float32)
+
+        trimmed = self._trim_silence(a, sample_rate)
+        if trimmed.size > 0:
+            a = trimmed
+
+        peak = float(np.max(np.abs(a))) if a.size else 0.0
+        if peak > 1e-5:
+            target_peak = 0.92
+            gain = min(8.0, target_peak / peak)
+            a = np.clip(a * gain, -1.0, 1.0)
+
+        return a.astype(np.float32)
+
+    def _trim_silence(self, audio: np.ndarray, sample_rate: int) -> np.ndarray:
+        """Trim leading/trailing silence by frame RMS with a small kept margin."""
+        if audio.size == 0:
+            return audio
+
+        frame = max(160, int(sample_rate * 0.02))  # 20ms
+        hop = frame
+        if audio.size < frame * 2:
+            return audio
+
+        rms_vals = []
+        starts = []
+        for i in range(0, audio.size - frame + 1, hop):
+            chunk = audio[i : i + frame]
+            rms = float(np.sqrt(np.mean(chunk * chunk)))
+            rms_vals.append(rms)
+            starts.append(i)
+
+        if not rms_vals:
+            return audio
+
+        noise_floor = float(np.percentile(rms_vals, 20))
+        threshold = max(0.004, noise_floor * 2.0)
+
+        active_idxs = [idx for idx, rms in enumerate(rms_vals) if rms >= threshold]
+        if not active_idxs:
+            return audio
+
+        first = starts[active_idxs[0]]
+        last = starts[active_idxs[-1]] + frame
+        pad = int(sample_rate * 0.12)  # keep 120ms context at both ends
+        start = max(0, first - pad)
+        end = min(audio.size, last + pad)
+        if end <= start:
+            return audio
+        return audio[start:end]
+
+    def auto_transcribe(
+        self,
+        audio: np.ndarray,
+        sample_rate: int = VOICE_SAMPLE_RATE,
+        language_hint: Optional[str] = None,
+        prompt: Optional[str] = None,
+    ) -> Tuple[str, str]:
         """
         Legacy compatibility method - transcribe numpy audio array.
         Returns tuple of (text, language_code).
         """
-        text, language, _ = self.transcribe_numpy(audio, sample_rate)
+        text, language, _ = self.transcribe_numpy(
+            audio,
+            sample_rate,
+            language_hint=language_hint,
+            prompt=prompt,
+        )
         return text, language
 
     @property

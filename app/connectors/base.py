@@ -487,6 +487,19 @@ class BaseConnector(ABC):
                                 f"{self.name}: received 401, refreshed OAuth token and retrying request"
                             )
                             continue
+                        # Fallback: token file might have been updated by callback endpoint while app is running.
+                        try:
+                            reloaded = (
+                                hasattr(self._auth_handler, "reload_tokens_from_file")
+                                and self._auth_handler.reload_tokens_from_file()
+                            )
+                        except Exception:
+                            reloaded = False
+                        if reloaded and attempt < self.config.max_retries - 1:
+                            logger.warning(
+                                f"{self.name}: received 401, reloaded OAuth tokens from file and retrying request"
+                            )
+                            continue
 
                     # Don't retry client errors (4xx) except 429 (rate limit)
                     if 400 <= response.status_code < 500 and response.status_code != 429:

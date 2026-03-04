@@ -17,6 +17,7 @@ logger = logging.getLogger("J.A.R.V.I.S")
 # Default settings
 DEFAULT_INTERVAL_MINUTES = 120  # 2 hours
 STATE_FILE = Path("database/background_check_state.json")
+MAX_TRACKED_EMAIL_KEYS = 500
 
 
 class BackgroundCheckService:
@@ -51,6 +52,7 @@ class BackgroundCheckService:
             try:
                 with open(STATE_FILE, "r") as f:
                     self._state = json.load(f)
+                self._state.setdefault("notified_email_keys", [])
                 return
             except Exception:
                 pass
@@ -61,6 +63,7 @@ class BackgroundCheckService:
             "last_calendar_check": None,
             "notification_count": 0,
             "last_notification": None,
+            "notified_email_keys": [],
         }
     
     def _save_state(self):
@@ -132,6 +135,21 @@ class BackgroundCheckService:
         
         self._state["last_check"] = now.isoformat()
         self._save_state()
+
+    def _email_key(self, email_msg: Dict[str, Any]) -> str:
+        """Build a stable key for deduplicating email notifications across restarts."""
+        msg_id = str(email_msg.get("id") or "").strip()
+        if msg_id:
+            return f"id:{msg_id}"
+
+        thread_id = str(email_msg.get("threadId") or "").strip()
+        if thread_id:
+            return f"thread:{thread_id}"
+
+        subject = str(email_msg.get("subject") or "").strip().lower()
+        sender = str(email_msg.get("from") or "").strip().lower()
+        date = str(email_msg.get("date") or "").strip()
+        return f"meta:{subject}|{sender}|{date}"
     
     def _check_emails(self, auto_draft: bool = False) -> Optional[str]:
         """Check for important/unread emails. Optionally auto-draft replies."""
@@ -139,36 +157,53 @@ class BackgroundCheckService:
             from app.connectors.registry import ConnectorRegistry
             registry = ConnectorRegistry()
             gmail = registry.get("gmail")
-            
+
             if not gmail:
                 return None
-            
+
             # Check for important unread emails
             result = gmail.search_emails(query="is:important is:unread", max_results=5)
-            
+
             if result.success:
                 emails = result.data.get("messages", []) if result.data else []
-                count = len(emails)
-                
-                if count >= 1:
-                    # Get details
-                    subjects = [e.get("subject", "No subject")[:40] for e in emails[:3]]
-                    subjects_str = "\n".join(f"  • {s}" for s in subjects)
-                    
-                    # Auto-draft for the most recent important email if enabled
-                    draft_info = ""
-                    if auto_draft and emails:
-                        draft_msg = self._auto_draft_reply(gmail, emails[0])
-                        if draft_msg:
-                            draft_info = f"\n\n📝 I've drafted a reply! Say 'send it' to approve."
-                    
-                    return f"📧 {count} important unread email(s):\n{subjects_str}{draft_info}"
-            
+                seen_keys = set(self._state.get("notified_email_keys", []))
+                new_emails: List[Dict[str, Any]] = []
+                new_keys: List[str] = []
+
+                for email_msg in emails:
+                    key = self._email_key(email_msg)
+                    if key in seen_keys:
+                        continue
+                    new_emails.append(email_msg)
+                    new_keys.append(key)
+
+                if not new_emails:
+                    return None
+
+                # Get details
+                subjects = [e.get("subject", "No subject")[:40] for e in new_emails[:3]]
+                subjects_str = "\n".join(f"  - {s}" for s in subjects)
+
+                # Auto-draft for the most recent important email if enabled
+                draft_info = ""
+                if auto_draft:
+                    draft_msg = self._auto_draft_reply(gmail, new_emails[0])
+                    if draft_msg:
+                        draft_info = "\n\nI've drafted a reply! Say 'send it' to approve."
+
+                tracked = self._state.get("notified_email_keys", [])
+                tracked.extend(new_keys)
+                if len(tracked) > MAX_TRACKED_EMAIL_KEYS:
+                    tracked = tracked[-MAX_TRACKED_EMAIL_KEYS:]
+                self._state["notified_email_keys"] = tracked
+
+                return f"{len(new_emails)} new important unread email(s):\n{subjects_str}{draft_info}"
+
             return None
         except Exception as e:
             logger.debug(f"Email check failed: {e}")
             return None
-    
+
     def _auto_draft_reply(self, gmail, email_msg) -> Optional[str]:
         """Auto-draft a reply to an important email."""
         try:

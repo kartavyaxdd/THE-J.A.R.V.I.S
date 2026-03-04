@@ -206,6 +206,4 @@ class TriggerHistoryResponse(BaseModel):
     duration_ms: int = 0
 
 
-class TriggerWebhookPayload(BaseModel):
-    """Generic webhook payload."""
-    __root__: Dict[str, Any] = Field(default_factory=dict)
+

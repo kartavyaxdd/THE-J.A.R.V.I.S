@@ -2,13 +2,9 @@ import React, { useState, useEffect } from "react";
 import { motion } from "motion/react";
 import { GlassCard } from "../components/GlassCard";
 import {
-  Volume2,
   Mic,
-  Globe,
-  Shield,
   Bell,
   Zap,
-  Moon,
 } from "lucide-react";
 import * as api from "@/lib/api";
 
@@ -57,18 +53,43 @@ function SelectField({ value, options, onChange }: SelectProps) {
   );
 }
 
+interface InputProps {
+  value: string | number;
+  type?: "text" | "number";
+  min?: number;
+  max?: number;
+  onChange: (val: string) => void;
+}
+
+function InputField({ value, type = "text", min, max, onChange }: InputProps) {
+  return (
+    <input
+      type={type}
+      value={value}
+      min={min}
+      max={max}
+      onChange={(e) => onChange(e.target.value)}
+      className="w-28 bg-white/[0.03] border border-white/[0.06] rounded-lg px-3 py-1.5 text-[11px] text-white focus:outline-none focus:border-[#00D4FF]/20"
+    />
+  );
+}
+
 export function Settings() {
   const [settings, setSettings] = useState<Record<string, any>>({});
   const [voiceOptions, setVoiceOptions] = useState<{ value: string; label: string }[]>([]);
+  const [schemaDefaults, setSchemaDefaults] = useState<Record<string, any>>({});
   const [loading, setLoading] = useState(true);
   const [saved, setSaved] = useState(false);
 
   useEffect(() => {
     api.settings.get().then((d) => {
       const s = d?.settings || d || {};
+      const defaults = d?.schema?.defaults || {};
+      const enums = d?.schema?.enums || {};
       setSettings(s);
-      if (s.voice_options) {
-        setVoiceOptions(s.voice_options.map((v: any) => ({ value: v.value || v, label: v.label || v })));
+      setSchemaDefaults(defaults);
+      if (Array.isArray(enums.tts_voice) && enums.tts_voice.length > 0) {
+        setVoiceOptions(enums.tts_voice.map((v: any) => ({ value: v.value || v, label: v.label || v })));
       }
       setLoading(false);
     }).catch(() => setLoading(false));
@@ -85,6 +106,7 @@ export function Settings() {
   };
 
   const toggleBool = (key: string) => updateSetting(key, !settings[key]);
+  const hasKey = (key: string) => Object.prototype.hasOwnProperty.call(schemaDefaults, key);
 
   if (loading) {
     return (
@@ -100,30 +122,36 @@ export function Settings() {
       icon: Mic,
       color: "#7C6AEF",
       items: [
-        { type: "toggle" as const, label: "Voice Interface", desc: "Enable voice commands and responses", key: "voice_enabled", color: "#7C6AEF" },
-        { type: "toggle" as const, label: "Auto-Listen Mode", desc: "Always listen for wake word", key: "auto_listen", color: "#7C6AEF" },
+        ...(hasKey("voice_enabled") ? [{ type: "toggle" as const, label: "Voice Interface", desc: "Enable voice commands and responses", key: "voice_enabled", color: "#7C6AEF" }] : []),
+        ...(hasKey("auto_listen") ? [{ type: "toggle" as const, label: "Auto-Listen Mode", desc: "Always listen for wake word", key: "auto_listen", color: "#7C6AEF" }] : []),
+        ...(hasKey("voice_continuous_mode") ? [{ type: "toggle" as const, label: "Continuous Voice", desc: "Keep listening until manually stopped", key: "voice_continuous_mode", color: "#7C6AEF" }] : []),
+        ...(hasKey("wake_word") ? [{ type: "input" as const, inputType: "text" as const, label: "Wake Word", desc: "Word that activates voice command mode", key: "wake_word", color: "#7C6AEF" }] : []),
+        ...(hasKey("voice_silence_ms") ? [{ type: "input" as const, inputType: "number" as const, min: 500, max: 3000, label: "Silence Timeout (ms)", desc: "End command after this much silence", key: "voice_silence_ms", color: "#7C6AEF" }] : []),
         ...(voiceOptions.length > 0
           ? [{ type: "select" as const, label: "TTS Voice", desc: "Text-to-speech voice", key: "tts_voice", color: "#7C6AEF", options: voiceOptions }]
           : []),
       ],
     },
-    {
-      title: "Notifications",
-      icon: Bell,
-      color: "#00D4FF",
-      items: [
-        { type: "toggle" as const, label: "Push Notifications", desc: "Receive system alerts and updates", key: "notifications_enabled", color: "#00D4FF" },
-      ],
-    },
-    {
-      title: "System",
-      icon: Zap,
-      color: "#4ECDC4",
-      items: [
-        { type: "toggle" as const, label: "Dark Mode", desc: "Use dark theme for interface", key: "dark_mode", color: "#4ECDC4" },
-        { type: "toggle" as const, label: "Auto Backup", desc: "Scheduled data backups", key: "auto_backup", color: "#4ECDC4" },
-      ],
-    },
+    ...(hasKey("notification_sound")
+      ? [{
+          title: "Notifications",
+          icon: Bell,
+          color: "#00D4FF",
+          items: [
+            { type: "toggle" as const, label: "Notification Sound", desc: "Play sound for system alerts", key: "notification_sound", color: "#00D4FF" },
+          ],
+        }]
+      : []),
+    ...(hasKey("welcome_chips")
+      ? [{
+          title: "System",
+          icon: Zap,
+          color: "#4ECDC4",
+          items: [
+            { type: "toggle" as const, label: "Welcome Chips", desc: "Show quick actions on empty chat", key: "welcome_chips", color: "#4ECDC4" },
+          ],
+        }]
+      : []),
   ];
 
   return (
@@ -160,6 +188,14 @@ export function Settings() {
                     <Toggle enabled={!!settings[item.key]} onChange={() => toggleBool(item.key)} color={item.color} />
                   ) : item.type === "select" ? (
                     <SelectField value={settings[item.key] || ""} options={item.options} onChange={(v) => updateSetting(item.key, v)} />
+                  ) : item.type === "input" ? (
+                    <InputField
+                      type={item.inputType}
+                      value={settings[item.key] ?? ""}
+                      min={item.min}
+                      max={item.max}
+                      onChange={(v) => updateSetting(item.key, item.inputType === "number" ? Number(v) : v)}
+                    />
                   ) : null}
                 </div>
               ))}

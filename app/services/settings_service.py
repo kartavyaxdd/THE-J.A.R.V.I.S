@@ -15,6 +15,11 @@ logger = logging.getLogger("J.A.R.V.I.S")
 
 DEFAULT_SETTINGS: dict = {
     # ── Voice / TTS ───────────────────────────────────────────────
+    "voice_enabled":       True,
+    "auto_listen":         False,
+    "wake_word":           "jarvis",
+    "voice_silence_ms":    1000,
+    "voice_continuous_mode": True,
     "tts_voice":           "en-US-AndrewMultilingualNeural",
     "tts_sentences_cap":   3,
     "tts_enabled_default": False,
@@ -163,3 +168,4 @@ class SettingsService:
             logger.info("Settings loaded from %s", self._path)
         except Exception as exc:
             logger.warning("SettingsService load failed: %s", exc)
+

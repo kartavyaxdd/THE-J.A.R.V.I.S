@@ -505,7 +505,7 @@ Processing:
 
 ## Frontend Design
 
-### Design System
+### Design System 
 - **Theme:** Dark glassmorphism
 - **Background:** Near-black (#050510)
 - **Primary:** Purple (#7C6AEF) with glow
