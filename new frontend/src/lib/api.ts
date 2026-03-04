@@ -91,6 +91,23 @@ export const soul = {
   proactiveTrigger: () => post("/soul/proactive/trigger"),
 };
 
+/* ─── Email Drafts ─── */
+export interface EmailDraft {
+  id: string;
+  to: string;
+  subject: string;
+  body: string;
+  original_email?: string;
+  created_at: string;
+  session_id: string;
+}
+
+export const emailDrafts = {
+  list: () => get<{ drafts: EmailDraft[] }>("/email/drafts"),
+  send: (draftId: string) => post(`/email/drafts/${draftId}/send`),
+  delete: (draftId: string) => del(`/email/drafts/${draftId}`),
+};
+
 /* ─── Stats ─── */
 export const stats = {
   usage: () => get("/stats/usage"),
@@ -294,4 +311,72 @@ export const finance = {
   getAlerts: (month?: string) => get<SpendingAlert[]>(`/finance/alerts${month ? `?month=${month}` : ""}`),
   getTrends: (months?: number) => get<TrendMonth[]>(`/finance/trends${months ? `?months=${months}` : ""}`),
   getCategories: () => get<string[]>("/finance/categories"),
+};
+
+/* ─── Triggers / Automation ─── */
+export interface Trigger {
+  id: string;
+  name: string;
+  description: string;
+  enabled: boolean;
+  sources: TriggerSource[];
+  conditions: TriggerCondition[];
+  actions: TriggerAction[];
+  cooldown_seconds: number;
+  max_executions_per_hour: number;
+  quiet_hours?: { start: number; end: number };
+  created_at: string;
+  updated_at: string;
+  last_triggered?: string;
+  execution_count: number;
+  error_count: number;
+  status: string;
+}
+
+export interface TriggerSource {
+  type: "schedule" | "webhook" | "event" | "manual";
+  cron?: string;
+  natural_time?: string;
+  webhook_path?: string;
+  event?: string;
+  condition?: string;
+}
+
+export interface TriggerCondition {
+  type: "simple" | "time" | "regex" | "json";
+  expr: string;
+}
+
+export interface TriggerAction {
+  type: "notification" | "run_skill" | "webhook" | "reminder" | "email" | "llm" | "delay" | "log";
+  params: Record<string, any>;
+  retry_on_fail?: boolean;
+  max_retries?: number;
+}
+
+export interface ExecutionRecord {
+  trigger_id: string;
+  trigger_name: string;
+  timestamp: string;
+  source: string;
+  conditions_met: boolean;
+  actions_executed: string[];
+  success: boolean;
+  error?: string;
+  duration_ms: number;
+}
+
+export const triggers = {
+  list: () => get<{ triggers: Trigger[] }>("/triggers"),
+  get: (id: string) => get<{ trigger: Trigger }>(`/triggers/${id}`),
+  create: (trigger: Partial<Trigger>) => post<{ trigger: Trigger }>("/triggers", trigger),
+  update: (id: string, trigger: Partial<Trigger>) => put<{ trigger: Trigger }>(`/triggers/${id}`, trigger),
+  delete: (id: string) => del(`/triggers/${id}`),
+  enable: (id: string) => post(`/triggers/${id}/enable`),
+  disable: (id: string) => post(`/triggers/${id}/disable`),
+  trigger: (id: string, context?: Record<string, any>) => post(`/triggers/${id}/trigger`, context || {}),
+  webhook: (path: string, payload: any) => post(`/triggers/webhook/${path}`, payload),
+  history: (limit?: number) => get<{ history: ExecutionRecord[] }>(`/triggers/history${limit ? `?limit=${limit}` : ""}`),
+  events: () => get<{ events: string[] }>("/triggers/events"),
+  createFromNLP: (text: string) => post<{ trigger: Trigger }>("/triggers/from-natural-language", { text }),
 };

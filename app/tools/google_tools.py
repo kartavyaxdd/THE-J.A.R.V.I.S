@@ -292,10 +292,37 @@ class CalendarGetEventsTool(Tool):
             return {"status": "error", "output": "", "error": result.error}
 
 
-def _parse_datetime(dt_str: str) -> str:
-    """Parse various datetime formats and return ISO 8601 with timezone."""
+def _parse_datetime(dt_str: str, is_end: bool = False) -> str:
+    """Parse various datetime formats and return ISO 8601 with timezone.
+    
+    Args:
+        dt_str: The datetime string to parse
+        is_end: If True, extract the end time from dict-like input
+    """
     from datetime import datetime, timezone
     dt_str = dt_str.strip()
+    
+    # Handle dict-like output from parse_datetime tool (e.g., "Start: 2026-03-03T03:00:00Z\nEnd: 2026-03-03T04:00:00Z")
+    if ('Start:' in dt_str or 'start:' in dt_str.lower() or 'End:' in dt_str):
+        import re
+        # If extracting end time, look for End pattern first
+        if is_end:
+            match = re.search(r'[Ee]nd[:\s]*(\d{4}-\d{2}-\d{2}T[\d:]+Z?)', dt_str)
+            if match:
+                dt_str = match.group(1)
+            else:
+                # Fallback: find second datetime occurrence
+                matches = re.findall(r'(\d{4}-\d{2}-\d{2}T[\d:]+Z?)', dt_str)
+                dt_str = matches[1] if len(matches) > 1 else matches[0] if matches else dt_str
+        else:
+            match = re.search(r'[Ss]tart[:\s]*(\d{4}-\d{2}-\d{2}T[\d:]+Z?)', dt_str)
+            if match:
+                dt_str = match.group(1)
+            else:
+                # Try to find any ISO-like pattern
+                match = re.search(r'(\d{4}-\d{2}-\d{2}T[\d:]+Z?)', dt_str)
+                if match:
+                    dt_str = match.group(1)
     
     # Already has timezone or Z
     if 'Z' in dt_str or '+' in dt_str or dt_str.endswith('Z'):
@@ -354,8 +381,8 @@ class CalendarCreateEventTool(Tool):
             return {"status": "error", "output": "", "error": "Missing title, start, or end"}
         
         # Parse and normalize datetime format
-        start = _parse_datetime(start)
-        end = _parse_datetime(end)
+        start = _parse_datetime(start, is_end=False)
+        end = _parse_datetime(end, is_end=True)
         
         import logging
         logging.getLogger("J.A.R.V.I.S").info(f"Calendar create_event: title={title}, start={start}, end={end}")
@@ -406,8 +433,8 @@ class CalendarCheckAvailabilityTool(Tool):
             return {"status": "error", "output": "", "error": "Missing start or end time"}
         
         # Parse and normalize datetime format
-        start = _parse_datetime(start)
-        end = _parse_datetime(end)
+        start = _parse_datetime(start, is_end=False)
+        end = _parse_datetime(end, is_end=True)
         
         result = calendar.check_availability(start=start, end=end, calendar_id=calendar_id)
         

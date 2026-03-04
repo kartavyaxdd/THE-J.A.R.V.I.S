@@ -9,6 +9,7 @@ Optimized Groq Service with Performance Enhancements
 """
 
 import asyncio
+import concurrent.futures
 import json
 import logging
 import os
@@ -36,6 +37,18 @@ from app.services.usage_tracker import UsageTracker, _extract_usage
 from app.services.thread_manager import ThreadManager
 
 logger = logging.getLogger("J.A.R.V.I.S")
+
+# Suppress "Event loop is closed" errors from httpx/asyncio cleanup
+class EventLoopClosedFilter(logging.Filter):
+    def filter(self, record):
+        msg = record.getMessage()
+        return "Event loop is closed" not in msg and "Task exception was never retrieved" not in msg
+
+asyncio_logger = logging.getLogger("asyncio")
+asyncio_logger.addFilter(EventLoopClosedFilter())
+
+httpx_logger = logging.getLogger("httpx")
+httpx_logger.addFilter(EventLoopClosedFilter())
 
 # Performance constants
 MAX_CONCURRENT_REQUESTS = 10
@@ -590,25 +603,27 @@ class OptimizedGroqService:
             model = GROQ_MODEL_FAST if model_task == "fast" else GROQ_MODEL
             client = self._get_client(model)
             
-            # Run in thread pool with timeout
-            loop = asyncio.get_event_loop()
-            future = loop.run_in_executor(
-                None, 
-                lambda: client.invoke(messages, {"temperature": temperature})
-            )
+            # Run in a new event loop to avoid "no event loop in thread" errors
+            def _invoke():
+                return client.invoke(messages, {"temperature": temperature})
             
-            # Wait with timeout
-            response = loop.run_until_complete(
-                asyncio.wait_for(future, timeout=timeout)
-            )
+            # Use ThreadPoolExecutor without context manager to avoid blocking on timeout
+            executor = concurrent.futures.ThreadPoolExecutor(max_workers=1)
+            try:
+                future = executor.submit(_invoke)
+                response = future.result(timeout=timeout)
+            except concurrent.futures.TimeoutError:
+                logger.warning("Background completion timed out")
+                return ""
+            except Exception as e:
+                logger.error(f"Background completion failed: {e}")
+                return ""
+            finally:
+                executor.shutdown(wait=False)  # Don't wait - may leave thread running but that's OK
             
             if hasattr(response, 'content'):
                 return response.content
             return str(response)
-            
-        except asyncio.TimeoutError:
-            logger.warning("Background completion timed out")
-            return ""
         except Exception as e:
             logger.error(f"Background completion failed: {e}")
             return ""

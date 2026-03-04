@@ -1,0 +1,52 @@
+**Project:** JARVIS AI Assistant - Email Draft Review Popup
+**Description:**
+A futuristic holographic modal for reviewing and approving AI-generated email drafts before sending. Should feel like a sci-fi holographic interface from Iron Man's JARVIS.
+**Color Palette:**
+- Primary Background: `#0a0a1a` (deep space black)
+- Secondary Background: `rgba(0, 255, 255, 0.05)` (cyan tint)
+- Accent Cyan: `#00ffff` (holographic cyan glow)
+- Accent Orange: `#ff6600` (warning/action accent)
+- Accent Red: `#ff3333` (discard/danger)
+- Text Primary: `#ffffff`
+- Text Secondary: `#88ffff` (cyan tinted)
+- Border/Glow: `rgba(0, 255, 255, 0.3)` (holographic border)
+- Scanline overlay: subtle horizontal lines
+**Visual Effects:**
+- Holographic border glow (cyan, pulsing subtly)
+- Glassmorphism with frosted glass effect
+- Subtle scanline animation in background
+- Glowing text effects on important elements
+- Floating animation on the modal
+- Holographic grid pattern in background
+**Layout:**
+```
+┌─────────────────────────────────────────┐
+│ ✕                    [HOLOGRAPHIC]     │
+│           REVIEW EMAIL DRAFT            │
+├─────────────────────────────────────────┤
+│  TO:     recipient@email.com            │
+│  SUBJECT: Re: Important Meeting         │
+├─────────────────────────────────────────┤
+│                                         │
+│  [Email body content scrolls here]      │
+│                                         │
+│  ...                                    │
+│                                         │
+├
+│  [  ✉─────────────────────────────────────────┤ SEND EMAIL  ]  [  ✕ DISCARD  ]  │
+└─────────────────────────────────────────┘
+```
+**Typography:**
+- Headers: Bold, uppercase, letter-spacing (tech feel)
+- Body: Clean monospace or sans-serif
+- Use holographic text glow effect
+**Interactive States:**
+- Buttons glow brighter on hover
+- Border pulses when modal appears
+- Smooth fade-in with slight scale animation
+**Dimensions:**
+- Width: 500-600px
+- Max height: 70vh
+- Border radius: 12px
+- Border: 1px cyan with glow
+---

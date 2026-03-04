@@ -160,6 +160,10 @@ class OAuth2Auth(AuthHandler):
         self._expires_at: Optional[float] = config.token_expires_at
         self._lock = threading.RLock()
         
+        # Load tokens from file if they exist and no tokens in config
+        if not self._access_token and not self._refresh_token and config.token_file_path:
+            self._load_tokens_from_file()
+        
         # Only auto-fetch token if we have NO refresh token (client credentials flow)
         # For user OAuth, we should have a refresh token, so don't auto-fetch
         if not self._access_token and not self._refresh_token and config.client_id and config.client_secret:
@@ -292,10 +296,38 @@ class OAuth2Auth(AuthHandler):
             data_to_save = dict(token_data)
             if self._expires_at:
                 data_to_save["expires_at"] = self._expires_at
+            # Preserve scopes from config (not from token response - Google may not return all)
+            if self.config.scope:
+                data_to_save["scope"] = self.config.scope
             token_path.write_text(json.dumps(data_to_save, indent=2))
             logger.info(f"OAuth tokens saved to {token_path}")
         except Exception as e:
             logger.error(f"Failed to save OAuth tokens: {e}")
+    
+    def _load_tokens_from_file(self):
+        """Load tokens from a JSON file if it exists."""
+        try:
+            from pathlib import Path
+            token_path = Path(self.config.token_file_path)
+            if not token_path.exists():
+                return
+            
+            data = json.loads(token_path.read_text())
+            self._access_token = data.get("access_token")
+            self._refresh_token = data.get("refresh_token")
+            self._expires_at = data.get("expires_at")
+            
+            # Update config as well
+            self.config.access_token = self._access_token
+            self.config.refresh_token = self._refresh_token
+            self.config.token_expires_at = self._expires_at
+            # Preserve scopes from file
+            if data.get("scope"):
+                self.config.scope = data["scope"]
+            
+            logger.info(f"OAuth tokens loaded from {token_path}")
+        except Exception as e:
+            logger.debug(f"Failed to load OAuth tokens: {e}")
     
     def get_authorization_url(self, state: Optional[str] = None) -> str:
         """

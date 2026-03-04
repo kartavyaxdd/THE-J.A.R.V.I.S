@@ -16,6 +16,7 @@ from queue import Empty, Queue
 import numpy as np
 from contextlib import asynccontextmanager
 from typing import Optional, List, Dict
+from dataclasses import asdict
 import uvicorn
 
 import edge_tts
@@ -191,7 +192,6 @@ from app.services.reasoning_engine import ReasoningEngine
 from app.services.goal_service import GoalService
 from app.services.morning_report_service import MorningReportService
 from app.services.fact_checker import FactChecker
-from app.services.finance_service import FinanceTrackerService
 
 # User-friendly message when Groq rate limit (daily token quota) is exceeded.
 RATE_LIMIT_MESSAGE = (
@@ -504,8 +504,13 @@ async def lifespan(app: FastAPI):
         logger.info("Reminder service initialized")
 
         logger.info("Initializing finance tracker service...")
-        finance_service = FinanceTrackerService()
-        logger.info("Finance tracker service initialized")
+        global finance_service
+        finance_service = None
+        try:
+            finance_service = FinanceTrackerService()
+            logger.info("Finance tracker service initialized")
+        except Exception as e:
+            logger.error(f"Failed to initialize finance tracker service: {e}")
 
         logger.info("Initializing finance connector...")
         try:
@@ -518,9 +523,12 @@ async def lifespan(app: FastAPI):
                     auth_type=AuthType.NONE,
                 )
             )
-            finance_connector.set_finance_service(finance_service)
-            register_connector(finance_connector)
-            logger.info("Finance connector registered successfully")
+            if finance_service:
+                finance_connector.set_finance_service(finance_service)
+                register_connector(finance_connector)
+                logger.info("Finance connector registered successfully")
+            else:
+                logger.warning("Finance connector skipped - no finance service")
         except Exception as e:
             logger.warning(f"Finance connector registration failed: {e}")
 
@@ -574,6 +582,9 @@ async def lifespan(app: FastAPI):
                     except Exception as e:
                         logger.warning(f"Failed to load Google tokens: {e}")
 
+                # ALL_SCOPES - used by both connectors so they don't overwrite each other
+                all_scopes = "https://www.googleapis.com/auth/gmail.readonly https://www.googleapis.com/auth/gmail.send https://www.googleapis.com/auth/calendar"
+                
                 # Create Gmail connector with tokens
                 gmail_connector = GmailConnector(ConnectorConfig(
                     base_url="https://www.googleapis.com",
@@ -584,14 +595,14 @@ async def lifespan(app: FastAPI):
                         "token_url": "https://oauth2.googleapis.com/token",
                         "authorization_url": "https://accounts.google.com/o/oauth2/v2/auth",
                         "redirect_uri": google_redirect_uri,
-                        "scope": "https://www.googleapis.com/auth/gmail.readonly https://www.googleapis.com/auth/gmail.send",
+                        "scope": all_scopes,
                         "access_token": access_token,
                         "refresh_token": refresh_token,
                         "token_expires_at": token_expires_at,
                         "token_file_path": str(google_token_file),
                     },
                 ))
-
+                
                 # Create Calendar connector with tokens
                 calendar_connector = GoogleCalendarConnector(ConnectorConfig(
                     base_url="https://www.googleapis.com",
@@ -602,7 +613,7 @@ async def lifespan(app: FastAPI):
                         "token_url": "https://oauth2.googleapis.com/token",
                         "authorization_url": "https://accounts.google.com/o/oauth2/v2/auth",
                         "redirect_uri": google_redirect_uri,
-                        "scope": "https://www.googleapis.com/auth/calendar",
+                        "scope": all_scopes,
                         "access_token": access_token,
                         "refresh_token": refresh_token,
                         "token_expires_at": token_expires_at,
@@ -821,13 +832,42 @@ async def lifespan(app: FastAPI):
         yield
 
         logger.info("\nShutting down J.A.R.V.I.S...")
-        if voice_service and voice_service.is_active:
-            voice_service.stop()
-            logger.info("Voice mode stopped.")
-        if chat_service:
-            for session_id in list(chat_service.sessions.keys()):
-                chat_service.save_chat_session(session_id)
-        tm.shutdown(wait=False)
+        
+        # Close httpx clients to prevent "Event loop is closed" errors
+        try:
+            import httpx
+            httpx._client._default_async_clients.clear()
+        except Exception:
+            pass
+        
+        try:
+            if voice_service and voice_service.is_active:
+                voice_service.stop()
+                logger.info("Voice mode stopped.")
+        except RuntimeError as e:
+            if "Event loop is closed" in str(e):
+                logger.debug("Voice service shutdown skipped (event loop closed)")
+            else:
+                logger.warning(f"Voice service shutdown error: {e}")
+        
+        try:
+            if chat_service:
+                for session_id in list(chat_service.sessions.keys()):
+                    chat_service.save_chat_session(session_id)
+        except RuntimeError as e:
+            if "Event loop is closed" in str(e):
+                logger.debug("Chat service shutdown skipped (event loop closed)")
+            else:
+                logger.warning(f"Chat service shutdown error: {e}")
+        
+        try:
+            tm.shutdown(wait=False)
+        except RuntimeError as e:
+            if "Event loop is closed" in str(e):
+                logger.debug("Thread manager shutdown skipped (event loop closed)")
+            else:
+                logger.warning(f"Thread manager shutdown error: {e}")
+        
         logger.info("All sessions saved. Goodbye!")
 
     except Exception as e:
@@ -1100,6 +1140,10 @@ async def google_auth_callback(body: dict):
             return JSONResponse({"error": f"Token exchange failed: {response.text}"}, status_code=400)
         
         token_data = response.json()
+        
+        # Ensure scopes are included in saved token
+        if "scope" not in token_data:
+            token_data["scope"] = "https://www.googleapis.com/auth/gmail.send https://www.googleapis.com/auth/calendar https://www.googleapis.com/auth/gmail.readonly"
         
         # Save tokens
         GOOGLE_TOKEN_FILE.parent.mkdir(parents=True, exist_ok=True)
@@ -3265,6 +3309,58 @@ async def get_proactive_insights():
 
 
 # ------------------------------------------------------------
+# Email Drafts API
+# ------------------------------------------------------------
+@app.get("/email/drafts", tags=["Email"])
+async def get_email_drafts():
+    """Get pending email drafts."""
+    from app.services.email_draft_manager import get_draft_manager
+    dm = get_draft_manager()
+    drafts = dm.list_drafts()
+    return {"drafts": drafts}
+
+
+@app.post("/email/drafts/{draft_id}/send", tags=["Email"])
+async def send_email_draft(draft_id: str):
+    """Send an email draft by ID."""
+    from app.services.email_draft_manager import get_draft_manager
+    from app.connectors.registry import ConnectorRegistry
+    
+    dm = get_draft_manager()
+    draft = dm.get_draft_by_id(draft_id)
+    
+    if not draft:
+        return {"ok": False, "error": "Draft not found"}
+    
+    registry = ConnectorRegistry()
+    gmail = registry.get("gmail")
+    
+    if not gmail:
+        return {"ok": False, "error": "Gmail not connected"}
+    
+    result = gmail.send_email(
+        to=draft["to"],
+        subject=draft["subject"],
+        body=draft["body"],
+    )
+    
+    if result.success:
+        dm.approve_draft(draft_id)
+        return {"ok": True, "message": f"Email sent to {draft['to']}"}
+    else:
+        return {"ok": False, "error": result.error}
+
+
+@app.delete("/email/drafts/{draft_id}", tags=["Email"])
+async def delete_email_draft(draft_id: str):
+    """Delete an email draft."""
+    from app.services.email_draft_manager import get_draft_manager
+    dm = get_draft_manager()
+    dm.discard_draft(draft_id)
+    return {"ok": True}
+
+
+# ------------------------------------------------------------
 # Background Email/Calendar Checker
 # ------------------------------------------------------------
 @app.get("/debug/background-check/status", tags=["Debug"])
@@ -3310,6 +3406,183 @@ if _FRONTEND_DIR.is_dir():
         if file.is_file():
             return FileResponse(file)
         return FileResponse(_FRONTEND_DIR / "index.html")
+
+
+# ------------------------------------------------------------
+# TRIGGER ENGINE ENDPOINTS
+# ------------------------------------------------------------
+trigger_engine = None
+
+@app.on_event("startup")
+async def init_trigger_engine():
+    global trigger_engine
+    from app.services.trigger_engine import get_trigger_engine
+    trigger_engine = get_trigger_engine()
+    trigger_engine.start()
+
+
+@app.get("/triggers", tags=["Triggers"])
+async def list_triggers():
+    """List all triggers."""
+    if not trigger_engine:
+        raise HTTPException(status_code=503, detail="Trigger engine not initialized")
+    triggers = trigger_engine.list_triggers()
+    return {"triggers": [asdict(t) for t in triggers]}
+
+
+@app.post("/triggers", tags=["Triggers"])
+async def create_trigger(body: dict):
+    """Create a new trigger."""
+    if not trigger_engine:
+        raise HTTPException(status_code=503, detail="Trigger engine not initialized")
+    
+    from app.services.trigger_engine import Trigger
+    try:
+        trigger = Trigger(**body)
+        created = trigger_engine.create_trigger(trigger)
+        return {"ok": True, "trigger": asdict(created)}
+    except Exception as e:
+        return JSONResponse({"ok": False, "error": str(e)}, status_code=400)
+
+
+@app.get("/triggers/{trigger_id}", tags=["Triggers"])
+async def get_trigger(trigger_id: str):
+    """Get a specific trigger."""
+    if not trigger_engine:
+        raise HTTPException(status_code=503, detail="Trigger engine not initialized")
+    
+    trigger = trigger_engine.get_trigger(trigger_id)
+    if not trigger:
+        raise HTTPException(status_code=404, detail="Trigger not found")
+    
+    return {"trigger": asdict(trigger)}
+
+
+@app.put("/triggers/{trigger_id}", tags=["Triggers"])
+async def update_trigger(trigger_id: str, body: dict):
+    """Update a trigger."""
+    if not trigger_engine:
+        raise HTTPException(status_code=503, detail="Trigger engine not initialized")
+    
+    trigger = trigger_engine.update_trigger(trigger_id, body)
+    if not trigger:
+        raise HTTPException(status_code=404, detail="Trigger not found")
+    
+    return {"ok": True, "trigger": asdict(trigger)}
+
+
+@app.delete("/triggers/{trigger_id}", tags=["Triggers"])
+async def delete_trigger(trigger_id: str):
+    """Delete a trigger."""
+    if not trigger_engine:
+        raise HTTPException(status_code=503, detail="Trigger engine not initialized")
+    
+    if not trigger_engine.delete_trigger(trigger_id):
+        raise HTTPException(status_code=404, detail="Trigger not found")
+    
+    return {"ok": True}
+
+
+@app.post("/triggers/{trigger_id}/enable", tags=["Triggers"])
+async def enable_trigger(trigger_id: str):
+    """Enable a trigger."""
+    if not trigger_engine:
+        raise HTTPException(status_code=503, detail="Trigger engine not initialized")
+    
+    if not trigger_engine.enable_trigger(trigger_id):
+        raise HTTPException(status_code=404, detail="Trigger not found")
+    
+    return {"ok": True}
+
+
+@app.post("/triggers/{trigger_id}/disable", tags=["Triggers"])
+async def disable_trigger(trigger_id: str):
+    """Disable a trigger."""
+    if not trigger_engine:
+        raise HTTPException(status_code=503, detail="Trigger engine not initialized")
+    
+    if not trigger_engine.disable_trigger(trigger_id):
+        raise HTTPException(status_code=404, detail="Trigger not found")
+    
+    return {"ok": True}
+
+
+@app.post("/triggers/{trigger_id}/trigger", tags=["Triggers"])
+async def trigger_manually(trigger_id: str, body: dict = None):
+    """Manually trigger a trigger."""
+    if not trigger_engine:
+        raise HTTPException(status_code=503, detail="Trigger engine not initialized")
+    
+    context = body or {}
+    result = await trigger_engine.trigger(trigger_id, context)
+    
+    if not result.get("success"):
+        return JSONResponse(result, status_code=400)
+    
+    return result
+
+
+@app.post("/triggers/webhook/{webhook_path:path}", tags=["Triggers"])
+async def trigger_webhook(webhook_path: str, request: Request):
+    """Handle incoming webhook trigger."""
+    if not trigger_engine:
+        raise HTTPException(status_code=503, detail="Trigger engine not initialized")
+    
+    try:
+        body = await request.json()
+    except:
+        body = {}
+    
+    # Add query params to context
+    query_params = dict(request.query_params)
+    if query_params:
+        body.update(query_params)
+    
+    result = trigger_engine.trigger_webhook(f"/{webhook_path}", body)
+    
+    if not result.get("success"):
+        return JSONResponse(result, status_code=404)
+    
+    return result
+
+
+@app.get("/triggers/events", tags=["Triggers"])
+async def list_events():
+    """List available events that can trigger triggers."""
+    if not trigger_engine:
+        raise HTTPException(status_code=503, detail="Trigger engine not initialized")
+    
+    return {"events": trigger_engine.get_available_events()}
+
+
+@app.get("/triggers/history", tags=["Triggers"])
+async def get_trigger_history(limit: int = 100):
+    """Get trigger execution history."""
+    if not trigger_engine:
+        raise HTTPException(status_code=503, detail="Trigger engine not initialized")
+    
+    history = trigger_engine.get_history(limit)
+    return {"history": [asdict(h) for h in history]}
+
+
+@app.post("/triggers/from-natural-language", tags=["Triggers"])
+async def create_trigger_nl(body: dict):
+    """Create a trigger from natural language."""
+    if not trigger_engine:
+        raise HTTPException(status_code=503, detail="Trigger engine not initialized")
+    
+    text = body.get("text", "")
+    if not text:
+        return JSONResponse({"error": "text is required"}, status_code=400)
+    
+    trigger = trigger_engine.create_from_natural_language(text)
+    
+    if not trigger:
+        return JSONResponse({
+            "error": "Could not parse trigger. Try using the full API instead."
+        }, status_code=400)
+    
+    return {"ok": True, "trigger": asdict(trigger)}
 
 
 # ------------------------------------------------------------

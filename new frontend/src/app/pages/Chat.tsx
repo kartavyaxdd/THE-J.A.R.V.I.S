@@ -24,7 +24,8 @@ import {
   History,
   Monitor,
 } from "lucide-react";
-import { agentStream, chatSessions, type AgentStreamCallbacks } from "@/lib/api";
+import { agentStream, chatSessions, type AgentStreamCallbacks, emailDrafts, type EmailDraft } from "@/lib/api";
+import { EmailDraftModal } from "../components/EmailDraftModal";
 
 interface ThinkingStep {
   id: string;
@@ -295,6 +296,10 @@ export function Chat() {
   const [showHistory, setShowHistory] = useState(false);
   const [sessions, setSessions] = useState<SessionInfo[]>([]);
   const [loadingSessions, setLoadingSessions] = useState(false);
+  
+  // Email Draft State
+  const [currentDraft, setCurrentDraft] = useState<EmailDraft | null>(null);
+  const [showDraftModal, setShowDraftModal] = useState(false);
 
   const chatEndRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
@@ -327,6 +332,55 @@ export function Chat() {
       textareaRef.current.style.height = Math.min(textareaRef.current.scrollHeight, 160) + "px";
     }
   }, [input]);
+
+  // Poll for email drafts - just check if any exist, don't auto-show
+  const [hasDrafts, setHasDrafts] = useState(false);
+  useEffect(() => {
+    let mounted = true;
+    const checkDrafts = async () => {
+      try {
+        const data = await emailDrafts.list();
+        if (mounted && data.drafts?.length > 0) {
+          setHasDrafts(true);
+        }
+      } catch (e) {
+        console.error("Draft check failed:", e);
+      }
+    };
+    checkDrafts();
+    const interval = setInterval(checkDrafts, 5000); // Check every 5 seconds
+    return () => { mounted = false; clearInterval(interval); };
+  }, []);
+
+  const handleViewDraft = async () => {
+    try {
+      const data = await emailDrafts.list();
+      if (data.drafts?.length > 0) {
+        setCurrentDraft(data.drafts[0]);
+        setShowDraftModal(true);
+      }
+    } catch {}
+  };
+
+  const handleSendDraft = async () => {
+    if (!currentDraft) return;
+    try {
+      await emailDrafts.send(currentDraft.id);
+      setShowDraftModal(false);
+      setCurrentDraft(null);
+      setHasDrafts(false);
+    } catch (e) { console.error(e); }
+  };
+
+  const handleDiscardDraft = async () => {
+    if (!currentDraft) return;
+    try {
+      await emailDrafts.delete(currentDraft.id);
+      setShowDraftModal(false);
+      setCurrentDraft(null);
+      setHasDrafts(false);
+    } catch (e) { console.error(e); }
+  };
 
   const loadHistory = useCallback(async () => {
     setLoadingSessions(true);
@@ -511,6 +565,17 @@ export function Chat() {
           <button onClick={() => { setShowHistory((v) => !v); if (!showHistory) loadHistory(); }} className={`p-1.5 rounded-lg transition-colors ${showHistory ? "text-[#00D4FF] bg-[#00D4FF]/10" : "text-white/15 hover:text-white/30"}`}>
             <History className="w-3.5 h-3.5" />
           </button>
+          {/* Email Draft Indicator - always visible but highlights when drafts exist */}
+          <button 
+            onClick={handleViewDraft} 
+            className={`p-1.5 rounded-lg transition-colors relative ${hasDrafts ? "text-[#00D4FF] bg-[#00D4FF]/10" : "text-white/15 hover:text-white/30"}`} 
+            title={hasDrafts ? "View email draft" : "No pending drafts"}
+          >
+            <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3 8l7.89 5.26a2 2 0 002.22 0L21 8M5 19h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v10a2 2 0 002 2z" />
+            </svg>
+            {hasDrafts && <span className="absolute -top-0.5 -right-0.5 w-2 h-2 bg-[#00D4FF] rounded-full animate-pulse" />}
+          </button>
           {sessionId && (
             <button onClick={startNewChat} className="ml-1 px-2 py-1 text-[10px] text-white/20 hover:text-white/40 hover:bg-white/[0.03] rounded-lg transition-colors">
               + New Chat
@@ -655,6 +720,15 @@ export function Chat() {
           </div>
         </div>
       </div>
+
+      {/* Email Draft Modal */}
+      <EmailDraftModal
+        isOpen={showDraftModal}
+        onClose={() => setShowDraftModal(false)}
+        onSend={handleSendDraft}
+        onDiscard={handleDiscardDraft}
+        draft={currentDraft ? { to: currentDraft.to, subject: currentDraft.subject, body: currentDraft.body } : { to: "", subject: "", body: "" }}
+      />
     </div>
   );
 }

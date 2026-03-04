@@ -277,7 +277,7 @@ class ApproveDraftTool(Tool):
         if draft_id:
             draft = dm.get_draft_by_id(draft_id)
         else:
-            draft = dm.get_draft(session_id)
+            draft = dm.get_draft(session_id) or dm.get_draft("background_check")
         
         if not draft:
             return {"status": "error", "output": "", "error": "No pending draft found"}
@@ -335,7 +335,7 @@ class DiscardDraftTool(Tool):
         if draft_id:
             draft = dm.get_draft_by_id(draft_id)
         else:
-            draft = dm.get_draft(session_id)
+            draft = dm.get_draft(session_id) or dm.get_draft("background_check")
         
         if not draft:
             return {"status": "error", "output": "", "error": "No pending draft to discard"}
