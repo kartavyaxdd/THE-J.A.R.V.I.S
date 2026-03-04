@@ -1277,6 +1277,283 @@ class SendToTelegramTool(Tool):
             return {"status": "error", "output": "", "error": str(e)}
 
 
+# ── Trigger Management Tool ──────────────────────────────────────────────────
+
+class ManageTriggersTool(Tool):
+    """Create, update, list, delete, and manage automation triggers."""
+
+    def __init__(self):
+        schema = ToolSchema(
+            name="manage_triggers",
+            description=(
+                "Manage automation triggers that run actions based on schedules, events, or conditions. "
+                "Actions: 'create' (build new trigger), 'list' (view all), 'get' (view specific), "
+                "'delete' (remove trigger), 'enable' (activate), 'disable' (pause), 'trigger' (execute now). "
+                "Use this for scheduling recurring tasks, setting up event-based automations, "
+                "or creating webhook endpoints for external integrations."
+            ),
+            category=ToolCategory.SYSTEM,
+            parameters=[
+                ToolParameter(
+                    "action",
+                    str,
+                    "Action to perform: create | list | get | delete | enable | disable | trigger",
+                    required=True,
+                ),
+                ToolParameter(
+                    "name",
+                    str,
+                    "Trigger name (required for create/get/delete). Keep descriptive.",
+                    required=False,
+                ),
+                ToolParameter(
+                    "schedule",
+                    str,
+                    "When to run: cron expression (e.g. '0 9 * * *' for 9am daily), or natural language like 'every day at 9am', 'every hour', 'every 30 minutes', 'every monday at 8am'",
+                    required=False,
+                ),
+                ToolParameter(
+                    "event",
+                    str,
+                    "Event to listen for instead of schedule: email_received | calendar_event_starting | reminder_fired | user_active | user_inactive | webhook_received",
+                    required=False,
+                ),
+                ToolParameter(
+                    "condition",
+                    str,
+                    "Optional condition like 'sender contains boss' or 'time >= 9'. Evaluated before actions run.",
+                    required=False,
+                ),
+                ToolParameter(
+                    "actions",
+                    str,
+                    "What to do when triggered: 'notification:message' | 'reminder:text|when' | 'email:to|subject|body' | 'skill:name' | 'webhook:url' | multiple separated by ';;'",
+                    required=False,
+                ),
+                ToolParameter(
+                    "trigger_id",
+                    str,
+                    "Trigger ID (for get/delete/enable/disable/trigger actions)",
+                    required=False,
+                ),
+                ToolParameter(
+                    "description",
+                    str,
+                    "Optional description of what this trigger does",
+                    required=False,
+                ),
+            ],
+            returns="Trigger details or confirmation message",
+        )
+        super().__init__(schema)
+
+    def _get_engine(self):
+        """Get the trigger engine singleton."""
+        from app.services.trigger_engine import get_trigger_engine
+        return get_trigger_engine()
+
+    def _parse_actions(self, actions_str: str) -> list:
+        """Parse action string into action configs."""
+        if not actions_str:
+            return [{"type": "log", "params": {"message": "Trigger executed"}}]
+
+        actions = []
+        for action in actions_str.split(";;"):
+            action = action.strip()
+            if not action:
+                continue
+
+            # Parse "type:params" format
+            if ":" in action:
+                action_type, params = action.split(":", 1)
+                action_type = action_type.strip().lower()
+            else:
+                action_type = action.strip().lower()
+                params = ""
+
+            if action_type == "notification":
+                actions.append({
+                    "type": "notification",
+                    "params": {"message": params, "channels": ["telegram"]}
+                })
+            elif action_type == "reminder":
+                # Format: "reminder:Take medicine|in 1 hour"
+                parts = params.split("|", 1)
+                if len(parts) == 2:
+                    actions.append({
+                        "type": "reminder",
+                        "params": {"message": parts[0].strip(), "when": parts[1].strip()}
+                    })
+            elif action_type == "email":
+                # Format: "email:to|subject|body"
+                parts = params.split("|", 3)
+                if len(parts) >= 3:
+                    actions.append({
+                        "type": "email",
+                        "params": {"to": parts[0], "subject": parts[1], "body": parts[2] if len(parts) > 2 else ""}
+                    })
+            elif action_type == "skill":
+                actions.append({
+                    "type": "run_skill",
+                    "params": {"skill": params}
+                })
+            elif action_type == "webhook":
+                actions.append({
+                    "type": "webhook",
+                    "params": {"url": params, "method": "POST"}
+                })
+            elif action_type == "log":
+                actions.append({
+                    "type": "log",
+                    "params": {"message": params or "Trigger executed"}
+                })
+            elif action_type == "llm":
+                actions.append({
+                    "type": "llm",
+                    "params": {"prompt": params}
+                })
+
+        return actions if actions else [{"type": "log", "params": {"message": "Trigger executed"}}]
+
+    def execute(self, action: str, **kwargs) -> Dict[str, Any]:
+        try:
+            engine = self._get_engine()
+
+            if action == "create":
+                name = kwargs.get("name")
+                if not name:
+                    return {"status": "error", "output": "", "error": "name is required for create action"}
+
+                from app.services.trigger_engine import Trigger
+
+                # Parse source (schedule or event)
+                sources = []
+                schedule = kwargs.get("schedule")
+                event = kwargs.get("event")
+
+                if schedule:
+                    # Convert natural language to cron if needed
+                    from app.services.trigger_engine import NaturalLanguageScheduler
+                    nl_scheduler = NaturalLanguageScheduler()
+                    cron = nl_scheduler.to_cron(schedule)
+                    sources.append({"type": "schedule", "cron": cron, "natural_time": schedule})
+                elif event:
+                    sources.append({"type": "event", "event": event})
+                    cond = kwargs.get("condition")
+                    if cond:
+                        sources[0]["condition"] = cond
+                else:
+                    return {"status": "error", "output": "", "error": "Either schedule or event is required"}
+
+                # Parse conditions
+                conditions = []
+                if kwargs.get("condition") and not event:
+                    conditions.append({"type": "simple", "expr": kwargs["condition"]})
+
+                # Parse actions
+                actions = self._parse_actions(kwargs.get("actions", ""))
+
+                trigger = Trigger(
+                    id="",
+                    name=name,
+                    description=kwargs.get("description", ""),
+                    sources=sources,
+                    conditions=conditions,
+                    actions=actions,
+                )
+
+                created = engine.create_trigger(trigger)
+                return {
+                    "status": "ok",
+                    "output": f"Trigger created: '{name}' (ID: {created.id})",
+                    "trigger_id": created.id,
+                    "error": ""
+                }
+
+            elif action == "list":
+                triggers = engine.list_triggers()
+                if not triggers:
+                    return {"status": "ok", "output": "No triggers configured.", "error": ""}
+
+                lines = [f"Triggers ({len(triggers)} total):\n"]
+                for t in triggers:
+                    status = "🟢" if t.enabled else "🔴"
+                    lines.append(f"{status} {t.name} (ID: {t.id})")
+                    lines.append(f"   Executions: {t.execution_count}, Errors: {t.error_count}")
+                    if t.last_triggered:
+                        lines.append(f"   Last triggered: {t.last_triggered}")
+                return {"status": "ok", "output": "\n".join(lines), "error": ""}
+
+            elif action == "get":
+                tid = kwargs.get("trigger_id")
+                if not tid:
+                    return {"status": "error", "output": "", "error": "trigger_id is required"}
+
+                trigger = engine.get_trigger(tid)
+                if not trigger:
+                    return {"status": "error", "output": "", "error": f"Trigger {tid} not found"}
+
+                lines = [
+                    f"Trigger: {trigger.name}",
+                    f"ID: {trigger.id}",
+                    f"Status: {'enabled' if trigger.enabled else 'disabled'}",
+                    f"Description: {trigger.description or 'None'}",
+                    f"Sources: {trigger.sources}",
+                    f"Conditions: {trigger.conditions or 'None'}",
+                    f"Actions: {trigger.actions}",
+                    f"Executions: {trigger.execution_count}",
+                    f"Errors: {trigger.error_count}",
+                ]
+                if trigger.last_triggered:
+                    lines.append(f"Last triggered: {trigger.last_triggered}")
+                return {"status": "ok", "output": "\n".join(lines), "error": ""}
+
+            elif action == "delete":
+                tid = kwargs.get("trigger_id")
+                if not tid:
+                    return {"status": "error", "output": "", "error": "trigger_id is required"}
+
+                if engine.delete_trigger(tid):
+                    return {"status": "ok", "output": f"Trigger {tid} deleted", "error": ""}
+                return {"status": "error", "output": "", "error": f"Trigger {tid} not found"}
+
+            elif action == "enable":
+                tid = kwargs.get("trigger_id")
+                if not tid:
+                    return {"status": "error", "output": "", "error": "trigger_id is required"}
+
+                if engine.enable_trigger(tid):
+                    return {"status": "ok", "output": f"Trigger {tid} enabled", "error": ""}
+                return {"status": "error", "output": "", "error": f"Trigger {tid} not found"}
+
+            elif action == "disable":
+                tid = kwargs.get("trigger_id")
+                if not tid:
+                    return {"status": "error", "output": "", "error": "trigger_id is required"}
+
+                if engine.disable_trigger(tid):
+                    return {"status": "ok", "output": f"Trigger {tid} disabled", "error": ""}
+                return {"status": "error", "output": "", "error": f"Trigger {tid} not found"}
+
+            elif action == "trigger":
+                tid = kwargs.get("trigger_id")
+                if not tid:
+                    return {"status": "error", "output": "", "error": "trigger_id is required"}
+
+                import asyncio
+                result = asyncio.run(engine.trigger(tid, {"source": "manual"}))
+                if result.get("success"):
+                    return {"status": "ok", "output": f"Trigger {tid} executed", "error": ""}
+                return {"status": "error", "output": "", "error": result.get("error", "Trigger failed")}
+
+            else:
+                return {"status": "error", "output": "", "error": f"Unknown action: {action}"}
+
+        except Exception as e:
+            logger.exception("manage_triggers failed")
+            return {"status": "error", "output": "", "error": str(e)}
+
+
 def create_core_tools(
     code_execution_service: CodeExecutionService,
     automation_service: AutomationService,
@@ -1335,4 +1612,8 @@ def create_core_tools(
         tools.append(GetProjectContextTool(graph_service))
     if telegram_service:
         tools.append(SendToTelegramTool(telegram_service))
+    
+    # Always add trigger management tool
+    tools.append(ManageTriggersTool())
+    
     return tools

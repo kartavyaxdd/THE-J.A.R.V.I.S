@@ -428,13 +428,14 @@ class BaseConnector(ABC):
         self._rate_limiter.wait_for_tokens()
         
         url = self._build_url(endpoint)
-        request_headers = self._prepare_headers(headers) if not skip_auth else headers or {}
         
         last_exception = None
         delay = self.config.retry_delay
         
         for attempt in range(self.config.max_retries):
             start_time = time.time()
+            # Build headers per attempt so refreshed tokens are picked up.
+            request_headers = self._prepare_headers(headers) if not skip_auth else headers or {}
             
             try:
                 response = self._session.request(
@@ -470,6 +471,23 @@ class BaseConnector(ABC):
                 else:
                     error_msg = f"HTTP {response.status_code}: {response_data}"
                     
+                    # If OAuth token is stale/invalid, try one forced refresh and retry.
+                    if (
+                        response.status_code == 401
+                        and not skip_auth
+                        and self._auth_handler
+                        and hasattr(self._auth_handler, "refresh")
+                    ):
+                        try:
+                            refreshed = self._auth_handler.refresh()
+                        except Exception:
+                            refreshed = False
+                        if refreshed and attempt < self.config.max_retries - 1:
+                            logger.warning(
+                                f"{self.name}: received 401, refreshed OAuth token and retrying request"
+                            )
+                            continue
+
                     # Don't retry client errors (4xx) except 429 (rate limit)
                     if 400 <= response.status_code < 500 and response.status_code != 429:
                         self._update_metrics(False, latency_ms)

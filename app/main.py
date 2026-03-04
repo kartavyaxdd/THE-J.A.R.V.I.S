@@ -22,6 +22,7 @@ import uvicorn
 import edge_tts
 
 import hashlib
+import math
 from config import VOICE_TTS_VOICE, CHATS_DATA_DIR, BASE_DIR, JARVIS_PIN, CROSS_DEVICE_CODE, PC_COMMAND_CODE, SOUL_DATA_DIR
 from app.services.usage_tracker import UsageTracker
 from fastapi.responses import JSONResponse
@@ -177,6 +178,7 @@ from app.services.reminder_service import ReminderService
 from app.services.telegram_service import TelegramService
 from app.services.telegram_bot_service import TelegramBotService
 from app.services.settings_service import SettingsService
+from app.services.finance_service import FinanceTrackerService
 from app.tools.base import ToolRegistry
 from app.tools.core_tools import create_core_tools
 # Soul services
@@ -571,8 +573,10 @@ async def lifespan(app: FastAPI):
                         token_data = json.loads(google_token_file.read_text())
                         access_token = token_data.get("access_token")
                         refresh_token = token_data.get("refresh_token")
-                        # Load expires_at timestamp if available
+                        # Load expiry timestamp (support both legacy and current key names)
                         token_expires_at = token_data.get("expires_at")
+                        if token_expires_at is None:
+                            token_expires_at = token_data.get("token_expires_at")
                         if not token_expires_at:
                             # Token file missing expires_at (created before persistence fix)
                             # Force refresh by marking as expired - refresh will update the file
@@ -1140,6 +1144,20 @@ async def google_auth_callback(body: dict):
             return JSONResponse({"error": f"Token exchange failed: {response.text}"}, status_code=400)
         
         token_data = response.json()
+
+        # Preserve existing refresh token if Google omits it on re-consent.
+        if "refresh_token" not in token_data and GOOGLE_TOKEN_FILE.exists():
+            try:
+                prev = json.loads(GOOGLE_TOKEN_FILE.read_text())
+                if prev.get("refresh_token"):
+                    token_data["refresh_token"] = prev["refresh_token"]
+            except Exception:
+                pass
+
+        # Persist absolute expiry for reliable refresh checks at startup.
+        expires_in = token_data.get("expires_in")
+        if isinstance(expires_in, (int, float)):
+            token_data["expires_at"] = time.time() + float(expires_in)
         
         # Ensure scopes are included in saved token
         if "scope" not in token_data:
@@ -1155,6 +1173,7 @@ async def google_auth_callback(body: dict):
             "ok": True,
             "message": "Authentication successful! You can now use Gmail and Calendar.",
             "expires_in": token_data.get("expires_in"),
+            "expires_at": int(math.floor(token_data["expires_at"])) if token_data.get("expires_at") else None,
         }
         
     except Exception as e:

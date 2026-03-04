@@ -315,7 +315,10 @@ class OAuth2Auth(AuthHandler):
             data = json.loads(token_path.read_text())
             self._access_token = data.get("access_token")
             self._refresh_token = data.get("refresh_token")
+            # Backward compatibility: accept both persisted key names.
             self._expires_at = data.get("expires_at")
+            if self._expires_at is None:
+                self._expires_at = data.get("token_expires_at")
             
             # Update config as well
             self.config.access_token = self._access_token
