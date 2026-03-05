@@ -151,38 +151,52 @@ Turn Jarvis into a digital operator.
 
 ## 🔹 4.1 Trigger Engine
 
-- [ ]  Cron-based scheduler
-- [ ]  Event listener system
-- [ ]  Webhook triggers
-- [ ]  Condition evaluation engine
-- [ ]  Action chaining
+- [x ]  Cron-based scheduler
+- [x ]  Event listener system
+- [x ]  Webhook triggers
+- [x ]  Condition evaluation engine
+- [x ]  Action chaining
 
 ---
 
 ## 🔹 4.2 Browser Automation
 
-- [ ]  Playwright integration
-- [ ]  Secure sandbox
-- [ ]  Page scraping tools
-- [ ]  Form fill execution
-- [ ]  Screenshot return support
+- [x ]  Playwright integration
+- [x ]  Secure sandbox
+- [x ]  Page scraping tools
+- [x ]  Form fill execution
+- [x ]  Screenshot return support
 
 ---
 
 ## 🔹 4.3 Workflow Builder
 
-- [ ]  Visual node graph UI
-- [ ]  Drag/drop blocks
-- [ ]  Save workflow JSON
-- [ ]  Execution engine
+- [x]  Save workflow JSON
+- [x]  Execution engine
+- [ ]  Visual node graph UI (Phase 2)
+- [ ]  Drag/drop blocks (Phase 2)
 - [ ]  Debugging mode
 
 ---
-
 # 💻 TIER 5 — DEVELOPER BRAIN
 
-## 🎯 Model: Qwen 3.5
+## 🎯 Model Strategy (Updated)
 
+> **Code Generation & Review** → DeepSeek-V3.2 685B via NVIDIA NIM API (40 RPM)
+> 
+
+> **Agentic Coding Tasks** → Kimi K2.5 Thinking via NVIDIA (multi-step reasoning, tool use, coding-run-fix loops)
+> 
+
+> **Fast/Cheap Tasks** → Llama 3.1 8B via Groq (routing, classification)
+> 
+
+### 📝 Notes
+
+- DeepSeek-V3.2: Best for one-shot code generation, review, explanation, docstrings
+- Kimi K2.5 Thinking: Best for multi-step agentic loops — test-fix cycles, autonomous debugging, code planning with reasoning
+- Both models support 256K context — can ingest large files and entire modules
+- NIM API is OpenAI-compatible — use `openai` SDK with custom `base_url`
 ---
 
 ## 🔹 5.1 Codebase Indexing
