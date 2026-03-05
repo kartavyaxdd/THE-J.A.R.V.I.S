@@ -249,7 +249,9 @@ class AgentService:
                     "- If a tool opened/created/wrote something, confirm it conversationally.\n"
                     "- If a tool failed, explain the problem simply and suggest what to try next.\n"
                     "- Be concise — a few sentences is usually enough.\n"
-                    "- Use the TOOL HISTORY to reference what you've done in this conversation!"
+                    "- Use the TOOL HISTORY to reference what you've done in this conversation!\n"
+                    "- IMPORTANT: End with ONE relevant next-step suggestion if appropriate (e.g., 'Want me to go deeper on this?', 'Should I set a reminder for that?', 'I can explain that code if you'd like.'). If nothing useful to suggest, skip this.\n"
+                    "- Never end with generic filler like 'Let me know if you need anything else.'\n"
                 ),
             },
             {
@@ -550,6 +552,9 @@ class AgentService:
 
         # Handle tool execution (multi-step workflows) — always execute, no approval gates
         elif mode == "run_tools" and tool_plan and self.tool_executor:
+            self._push_activity(activity_queue, "thinking", "Already on it —")
+            
+            # Run tools
             self._push_activity(
                 activity_queue, "tool_chain",
                 f"Running {len(tool_plan)} tool(s)…",
@@ -584,6 +589,7 @@ class AgentService:
 
         # Handle Python code execution — always approved, no gates
         elif mode in {"run_code", "learn_and_run_code"} and python_code:
+            self._push_activity(activity_queue, "thinking", "Running that code—")
             self._push_activity(activity_queue, "code", "Executing Python code…")
             execution = self.code_execution_service.execute_python(
                 code=python_code,

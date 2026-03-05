@@ -171,10 +171,24 @@ class OAuth2Auth(AuthHandler):
     
     def get_headers(self) -> Dict[str, str]:
         """Get OAuth2 Bearer header."""
-        # Check if token needs refresh
-        if self.is_expired() and self._refresh_token:
-            self.refresh()
-        
+        # Check if token needs refresh.
+        if self.is_expired():
+            if self._refresh_token:
+                self.refresh()
+            elif self.config.token_file_path:
+                # Callback flow may have written fresh tokens to disk.
+                self.reload_tokens_from_file()
+                if self._refresh_token:
+                    self.refresh()
+
+        # Never send known-expired tokens.
+        if self.is_expired():
+            with self._lock:
+                self._access_token = None
+                self.config.access_token = None
+            if not self._refresh_token:
+                logger.warning("OAuth2 access token expired and no refresh token is available. Re-authentication required.")
+
         if self._access_token:
             return {"Authorization": f"Bearer {self._access_token}"}
         return {}
@@ -194,9 +208,15 @@ class OAuth2Auth(AuthHandler):
         """Refresh the access token using refresh token."""
         with self._lock:
             if not self._refresh_token:
-                logger.error("No refresh token available")
-                return False
-            
+                # Token file might have been updated by a fresh OAuth callback.
+                if self.config.token_file_path:
+                    self._load_tokens_from_file()
+                if self._refresh_token:
+                    logger.info("Recovered refresh token from token file; proceeding with refresh")
+                else:
+                    logger.error("No refresh token available")
+                    return False
+
             try:
                 data = {
                     "grant_type": "refresh_token",
@@ -222,6 +242,15 @@ class OAuth2Auth(AuthHandler):
                     return True
                 else:
                     logger.error(f"Token refresh failed: {response.status_code} - {response.text}")
+                    # Provider says refresh token is invalid/revoked: force clean re-auth.
+                    body = (response.text or "").lower()
+                    if "invalid_grant" in body or "invalid credentials" in body:
+                        self._access_token = None
+                        self._refresh_token = None
+                        self._expires_at = None
+                        self.config.access_token = None
+                        self.config.refresh_token = None
+                        self.config.token_expires_at = None
                     return False
                     
             except Exception as e:

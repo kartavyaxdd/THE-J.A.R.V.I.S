@@ -11,7 +11,9 @@ build/
 # Environment files
 *.env
 *.env.*
--e 
-# Environment files
-*.env
-*.env.*
+
+# Problematic null file
+nul
+NUL
+Nul
+nul.*

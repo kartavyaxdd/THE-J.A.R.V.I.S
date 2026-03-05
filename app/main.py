@@ -15,7 +15,7 @@ from queue import Empty, Queue
 
 import numpy as np
 from contextlib import asynccontextmanager
-from typing import Optional, List, Dict
+from typing import Optional, List, Dict, Any
 from dataclasses import asdict
 import uvicorn
 
@@ -139,20 +139,23 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from app.models import (
-    ChatRequest,
-    ChatResponse,
+    ChatRequest, ChatResponse,
     TTSRequest,
-    AutomationRequest,
-    AutomationResponse,
-    NotificationRequest,
-    NotificationResponse,
-    AgentRequest,
-    AgentResponse,
+    AutomationRequest, AutomationResponse,
+    NotificationRequest, NotificationResponse,
+    AgentRequest, AgentResponse,
     SkillItem,
-    SoulStateResponse,
-    LearningJournalResponse,
-    IntrospectionResponse,
+    SoulStateResponse, LearningJournalResponse, IntrospectionResponse,
     ScreenAnalyzeRequest,
+    # Browser automation models (Tier 4.2)
+    BrowserNavigateRequest, BrowserNavigateResponse,
+    BrowserScreenshotRequest, BrowserScreenshotResponse,
+    BrowserPdfRequest, BrowserPdfResponse,
+    BrowserFormRequest, BrowserFormResponse,
+    BrowserScrapeRequest, BrowserScrapeResponse,
+    BrowserDownloadRequest, BrowserDownloadResponse,
+    BrowserSessionResponse, BrowserSessionListResponse,
+    BrowserAgentPlanRequest, BrowserAgentRunRequest, BrowserAgentRunResponse, BrowserAgentCancelResponse, BrowserAgentRunListResponse,
 )
 from app.services.vector_store import VectorStoreService
 from app.services.groq_service import GroqService
@@ -175,6 +178,7 @@ from app.services.tts_service import TTSService
 from app.services.voice_service import VoiceService
 from app.services.vad_service import VADService
 from app.services.browser_voice_call import BrowserVoiceCallSession, BrowserVoiceSettings
+from app.services.browser_agent_service import get_browser_agent_service
 from app.services.reminder_service import ReminderService
 from app.services.telegram_service import TelegramService
 from app.services.telegram_bot_service import TelegramBotService
@@ -832,6 +836,16 @@ async def lifespan(app: FastAPI):
         except Exception as e:
             logger.warning("Morning Report Service init failed: %s", e)
 
+        # Workflow Builder Service (Tier 4.3)
+        logger.info("Initializing Workflow service...")
+        global workflow_service
+        try:
+            from app.services.workflow_service import WorkflowService
+            workflow_service = WorkflowService()
+            logger.info("Workflow service initialized")
+        except Exception as e:
+            logger.warning("Workflow service init failed: %s", e)
+
         logger.info("=" * 60)
 
         yield
@@ -1007,11 +1021,26 @@ async def google_auth_status():
         token_data = json.loads(GOOGLE_TOKEN_FILE.read_text())
         has_access = bool(token_data.get("access_token"))
         has_refresh = bool(token_data.get("refresh_token"))
+        expires_at = token_data.get("expires_at") or token_data.get("token_expires_at")
+        is_expired = bool(expires_at) and time.time() >= float(expires_at)
         
         if not has_access and not has_refresh:
             return {"authenticated": False, "message": "Tokens invalid. Re-authenticate."}
-        
-        return {"authenticated": True, "has_refresh_token": has_refresh}
+        if is_expired and not has_refresh:
+            return {
+                "authenticated": False,
+                "has_refresh_token": False,
+                "expired": True,
+                "message": "Access token expired and no refresh token is available. Re-authenticate.",
+            }
+
+        return {
+            "authenticated": True,
+            "has_refresh_token": has_refresh,
+            "expired": is_expired,
+            "expires_at": int(float(expires_at)) if expires_at else None,
+            "warning": "No refresh token present; re-auth will be required after expiry." if not has_refresh else None,
+        }
     except Exception as e:
         return {"authenticated": False, "message": f"Error reading tokens: {e}"}
 
@@ -1167,6 +1196,11 @@ async def google_auth_callback(body: dict):
         # Save tokens
         GOOGLE_TOKEN_FILE.parent.mkdir(parents=True, exist_ok=True)
         GOOGLE_TOKEN_FILE.write_text(json.dumps(token_data, indent=2))
+        has_refresh_token = bool(token_data.get("refresh_token"))
+        if not has_refresh_token:
+            logger.warning(
+                "Google OAuth callback completed without refresh_token. Access will expire and require re-auth."
+            )
 
         # Hot-apply tokens to live Gmail/Calendar connectors (no restart required).
         try:
@@ -1193,6 +1227,11 @@ async def google_auth_callback(body: dict):
         return {
             "ok": True,
             "message": "Authentication successful! You can now use Gmail and Calendar.",
+            "has_refresh_token": has_refresh_token,
+            "warning": (
+                "No refresh token received. Google access will expire; run auth again and ensure offline consent is granted."
+                if not has_refresh_token else None
+            ),
             "expires_in": token_data.get("expires_in"),
             "expires_at": int(math.floor(token_data["expires_at"])) if token_data.get("expires_at") else None,
         }
@@ -3669,6 +3708,524 @@ async def create_trigger_nl(body: dict):
         }, status_code=400)
     
     return {"ok": True, "trigger": asdict(trigger)}
+
+
+# ------------------------------------------------------------
+# WORKFLOW BUILDER ENDPOINTS (Tier 4.3)
+# ------------------------------------------------------------
+workflow_service = None
+
+
+@app.get("/workflows", response_model=dict, tags=["Workflows"])
+async def list_workflows(limit: int = 100, offset: int = 0):
+    """List all workflows with pagination."""
+    if not workflow_service:
+        raise HTTPException(status_code=503, detail="Workflow service not initialized")
+    
+    return workflow_service.list()
+
+
+@app.post("/workflows", response_model=dict, tags=["Workflows"])
+async def create_workflow(request: dict):
+    """Create a new workflow."""
+    if not workflow_service:
+        raise HTTPException(status_code=503, detail="Workflow service not initialized")
+    
+    workflow_id, success = workflow_service.create(request)
+    
+    if not success or not workflow_id:
+        raise HTTPException(status_code=400, detail="Failed to create workflow")
+    
+    workflow = workflow_service.get(workflow_id)
+    
+    if workflow:
+        return {"workflow": workflow.dict(), "ok": True}
+    else:
+        raise HTTPException(status_code=500, detail="Workflow created but could not be retrieved")
+
+
+@app.get("/workflows/{workflow_id}", response_model=dict, tags=["Workflows"])
+async def get_workflow(workflow_id: str):
+    """Get a workflow by ID."""
+    if not workflow_service:
+        raise HTTPException(status_code=503, detail="Workflow service not initialized")
+    
+    workflow = workflow_service.get(workflow_id)
+    
+    if not workflow:
+        raise HTTPException(status_code=404, detail="Workflow not found")
+    
+    return {"workflow": workflow.dict()}
+
+
+@app.put("/workflows/{workflow_id}", response_model=dict, tags=["Workflows"])
+async def update_workflow(workflow_id: str, request: dict):
+    """Update an existing workflow."""
+    if not workflow_service:
+        raise HTTPException(status_code=503, detail="Workflow service not initialized")
+    
+    success = workflow_service.update_workflow(workflow_id, request)
+    
+    if not success:
+        raise HTTPException(status_code=404, detail="Workflow not found or failed to update")
+    
+    return {"ok": True, "workflow_id": workflow_id}
+
+
+@app.delete("/workflows/{workflow_id}", response_model=dict, tags=["Workflows"])
+async def delete_workflow(workflow_id: str):
+    """Delete a workflow."""
+    if not workflow_service:
+        raise HTTPException(status_code=503, detail="Workflow service not initialized")
+    
+    success = workflow_service.delete_workflow(workflow_id)
+    
+    if not success:
+        raise HTTPException(status_code=404, detail="Workflow not found")
+    
+    return {"ok": True, "workflow_id": workflow_id}
+
+
+@app.post("/workflows/{workflow_id}/execute", response_model=dict, tags=["Workflows"])
+async def execute_workflow(workflow_id: str, request: dict = None):
+    """Execute a workflow."""
+    if not workflow_service:
+        raise HTTPException(status_code=503, detail="Workflow service not initialized")
+    
+    request = request or {}
+    
+    response = await workflow_service.execute_workflow(workflow_id, request)
+    
+    if response.get("error"):
+        raise HTTPException(status_code=400, detail=response["error"])
+    
+    return response
+
+
+@app.get("/workflows/{workflow_id}/executions", response_model=dict, tags=["Workflows"])
+async def list_workflow_executions(workflow_id: str, limit: int = 50):
+    """Get execution history for a workflow."""
+    if not workflow_service:
+        raise HTTPException(status_code=503, detail="Workflow service not initialized")
+    
+    return workflow_service.list_executions(workflow_id, limit)
+
+
+@app.post("/workflows/executions/{execution_id}/cancel", response_model=dict, tags=["Workflows"])
+async def cancel_workflow_execution(execution_id: str):
+    """Cancel a running workflow execution."""
+    if not workflow_service:
+        raise HTTPException(status_code=503, detail="Workflow service not initialized")
+    
+    success = workflow_service.cancel_execution(execution_id)
+    
+    if not success:
+        raise HTTPException(status_code=404, detail="Execution not found or already completed")
+    
+    return {"ok": True, "execution_id": execution_id, "status": "cancelled"}
+
+
+@app.get("/workflows/executions/{execution_id}", response_model=dict, tags=["Workflows"])
+async def get_workflow_execution(execution_id: str):
+    """Get a specific workflow execution."""
+    if not workflow_service:
+        raise HTTPException(status_code=503, detail="Workflow service not initialized")
+    
+    execution = workflow_service.get_execution(execution_id)
+    
+    if not execution:
+        raise HTTPException(status_code=404, detail="Execution not found")
+    
+    return {"execution": execution.dict()}
+
+
+@app.get("/workflows/executions/{execution_id}/status", response_model=dict, tags=["Workflows"])
+async def get_execution_status(execution_id: str):
+    """Get running execution status (for long-running workflows)."""
+    if not workflow_service:
+        raise HTTPException(status_code=503, detail="Workflow service not initialized")
+    
+    status = workflow_service.get_execution_status(execution_id)
+    
+    if not status:
+        # Try to get from storage
+        execution = workflow_service.get_execution(execution_id)
+        if not execution:
+            raise HTTPException(status_code=404, detail="Execution not found")
+        return {"status": execution.status, "execution": execution.dict()}
+    
+    return status
+
+
+# ------------------------------------------------------------
+# BROWSER AUTOMATION ENDPOINTS (Tier 4.2)
+# ------------------------------------------------------------
+browser_automation = None
+browser_agent_service = None
+
+@app.on_event("startup")
+async def init_browser_service():
+    global browser_automation, browser_agent_service
+    from app.services.browser_automation_service import get_browser_automation
+    browser_automation = get_browser_automation()
+    browser_agent_service = get_browser_agent_service()
+    logger.info("Browser automation service initialized")
+
+
+@app.on_event("shutdown")
+async def shutdown_browser_agent_service():
+    if browser_agent_service:
+        try:
+            await browser_agent_service.cleanup()
+        except Exception as e:
+            logger.warning(f"Browser agent cleanup warning: {e}")
+    try:
+        from app.services.browser_service import get_browser_service
+        get_browser_service().shutdown()
+    except Exception as e:
+        logger.warning(f"Browser service shutdown warning: {e}")
+
+
+@app.post("/browser/navigate", tags=["Browser"])
+async def browser_navigate(request: BrowserNavigateRequest):
+    """Navigate to URL and extract content."""
+    if not browser_automation:
+        raise HTTPException(status_code=503, detail="Browser service not initialized")
+    
+    try:
+        result = await browser_automation.browse_url(
+            url=request.url,
+            wait_until=request.wait_until,
+            extract_content=request.extract_content,
+            extract_type=request.extract_type,
+            headless=request.headless
+        )
+        
+        if result.success:
+            return BrowserNavigateResponse(
+                success=True,
+                url=result.data.get("url", request.url),
+                title=result.data.get("title"),
+                status=result.data.get("status"),
+                content=result.data.get("content"),
+                duration_ms=result.duration_ms
+            )
+        else:
+            return BrowserNavigateResponse(
+                success=False,
+                url=request.url,
+                error=result.error,
+                duration_ms=result.duration_ms
+            )
+    except Exception as e:
+        logger.error(f"Browser navigation error: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.post("/browser/screenshot", tags=["Browser"])
+async def browser_screenshot(request: BrowserScreenshotRequest):
+    """Take screenshot of webpage."""
+    if not browser_automation:
+        raise HTTPException(status_code=503, detail="Browser service not initialized")
+    
+    try:
+        result = await browser_automation.take_screenshot(
+            url=request.url,
+            full_page=request.full_page,
+            selector=request.selector,
+            output_filename=request.filename,
+            headless=request.headless
+        )
+        
+        if result.success:
+            return BrowserScreenshotResponse(
+                success=True,
+                screenshot_path=result.data.get("screenshot_path"),
+                url=result.data.get("url", request.url),
+                full_page=result.data.get("full_page", request.full_page),
+                selector=result.data.get("selector"),
+                duration_ms=result.duration_ms
+            )
+        else:
+            return BrowserScreenshotResponse(
+                success=False,
+                url=request.url,
+                full_page=request.full_page,
+                selector=request.selector,
+                error=result.error,
+                duration_ms=result.duration_ms
+            )
+    except Exception as e:
+        logger.error(f"Browser screenshot error: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.post("/browser/pdf", tags=["Browser"])
+async def browser_pdf(request: BrowserPdfRequest):
+    """Generate PDF from webpage."""
+    if not browser_automation:
+        raise HTTPException(status_code=503, detail="Browser service not initialized")
+    
+    try:
+        result = await browser_automation.generate_pdf(
+            url=request.url,
+            output_filename=request.filename,
+            wait_until=request.wait_until,
+            headless=request.headless
+        )
+        
+        if result.success:
+            return BrowserPdfResponse(
+                success=True,
+                pdf_path=result.data.get("pdf_path"),
+                filename=result.data.get("filename"),
+                url=result.data.get("url", request.url),
+                duration_ms=result.duration_ms
+            )
+        else:
+            return BrowserPdfResponse(
+                success=False,
+                url=request.url,
+                error=result.error,
+                duration_ms=result.duration_ms
+            )
+    except Exception as e:
+        logger.error(f"Browser PDF error: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.post("/browser/form", tags=["Browser"])
+async def browser_form(request: BrowserFormRequest):
+    """Fill and submit web form."""
+    if not browser_automation:
+        raise HTTPException(status_code=503, detail="Browser service not initialized")
+    
+    try:
+        result = await browser_automation.fill_form(
+            url=request.url,
+            form_data=request.form_data,
+            submit_selector=request.submit_selector,
+            wait_for_navigation=request.wait_for_navigation,
+            headless=request.headless
+        )
+        
+        if result.success:
+            return BrowserFormResponse(
+                success=True,
+                url=result.data.get("url"),
+                title=result.data.get("title"),
+                filled_fields=result.data.get("filled_fields", []),
+                errors=result.data.get("errors"),
+                duration_ms=result.duration_ms
+            )
+        else:
+            return BrowserFormResponse(
+                success=False,
+                errors=result.data.get("errors"),
+                error=result.error,
+                duration_ms=result.duration_ms
+            )
+    except Exception as e:
+        logger.error(f"Browser form error: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.post("/browser/scrape", tags=["Browser"])
+async def browser_scrape(request: BrowserScrapeRequest):
+    """Scrape structured data from webpage."""
+    if not browser_automation:
+        raise HTTPException(status_code=503, detail="Browser service not initialized")
+    
+    try:
+        result = await browser_automation.scrape_data(
+            url=request.url,
+            selectors=request.selectors,
+            headless=request.headless
+        )
+        
+        if result.success:
+            return BrowserScrapeResponse(
+                success=True,
+                url=result.data.get("url", request.url),
+                title=result.data.get("title"),
+                data={k: v for k, v in result.data.items() if k not in ["url", "title"]},
+                duration_ms=result.duration_ms
+            )
+        else:
+            return BrowserScrapeResponse(
+                success=False,
+                url=request.url,
+                error=result.error,
+                duration_ms=result.duration_ms
+            )
+    except Exception as e:
+        logger.error(f"Browser scrape error: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.post("/browser/download", tags=["Browser"])
+async def browser_download(request: BrowserDownloadRequest):
+    """Download file from URL."""
+    if not browser_automation:
+        raise HTTPException(status_code=503, detail="Browser service not initialized")
+    
+    try:
+        result = await browser_automation.download_file(
+            url=request.url,
+            filename=request.filename,
+            headless=request.headless
+        )
+        
+        if result.success:
+            return BrowserDownloadResponse(
+                success=True,
+                download_path=result.data.get("download_path"),
+                filename=result.data.get("filename"),
+                url=result.data.get("url", request.url),
+                duration_ms=result.duration_ms
+            )
+        else:
+            return BrowserDownloadResponse(
+                success=False,
+                url=request.url,
+                error=result.error,
+                duration_ms=result.duration_ms
+            )
+    except Exception as e:
+        logger.error(f"Browser download error: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.get("/browser/sessions", tags=["Browser"])
+async def list_browser_sessions():
+    """List active browser sessions."""
+    if not browser_automation:
+        raise HTTPException(status_code=503, detail="Browser service not initialized")
+    
+    try:
+        sessions = browser_automation.get_active_sessions()
+        return BrowserSessionListResponse(
+            sessions=[BrowserSessionResponse(**s) for s in sessions],
+            total=len(sessions)
+        )
+    except Exception as e:
+        logger.error(f"List sessions error: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.delete("/browser/sessions", tags=["Browser"])
+async def cleanup_browser_sessions():
+    """Close all browser sessions."""
+    if not browser_automation:
+        raise HTTPException(status_code=503, detail="Browser service not initialized")
+    
+    try:
+        await browser_automation.cleanup()
+        return {"ok": True, "message": "All browser sessions closed"}
+    except Exception as e:
+        logger.error(f"Cleanup error: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.post("/browser/agent/plan", response_model=Dict[str, Any], tags=["Browser Agent"])
+async def browser_agent_plan(request: BrowserAgentPlanRequest):
+    """Generate an executable browser-agent plan from a natural-language goal."""
+    if not browser_agent_service:
+        raise HTTPException(status_code=503, detail="Browser agent service not initialized")
+
+    try:
+        plan = await browser_agent_service.generate_plan(
+            goal=request.goal,
+            controls={
+                "max_steps": request.max_steps,
+                "max_duration_ms": request.max_duration_ms,
+                "headless": request.headless,
+                "session_mode": request.session_mode,
+                "trace": request.trace,
+                "max_artifact_size_mb": request.max_artifact_size_mb,
+                "max_artifacts": request.max_artifacts,
+            },
+        )
+        return {"ok": True, "plan": plan}
+    except Exception as e:
+        logger.error(f"Browser agent plan error: {e}")
+        return JSONResponse({"ok": False, "error": str(e)}, status_code=400)
+
+
+@app.post("/browser/agent/run", response_model=BrowserAgentRunResponse, tags=["Browser Agent"])
+async def browser_agent_run(request: BrowserAgentRunRequest):
+    """Run browser AI agent with full autonomy."""
+    if not browser_agent_service:
+        raise HTTPException(status_code=503, detail="Browser agent service not initialized")
+
+    try:
+        plan_dict = None
+        if request.plan:
+            plan_dict = {
+                "goal": request.goal,
+                "steps": [s.model_dump(exclude_none=True) for s in request.plan],
+                "max_steps": request.max_steps,
+                "max_duration_ms": request.max_duration_ms,
+                "headless": request.headless,
+                "session_mode": request.session_mode,
+                "trace": request.trace,
+            }
+
+        result = await browser_agent_service.run(
+            goal=request.goal,
+            plan=plan_dict,
+            controls={
+                "max_steps": request.max_steps,
+                "max_duration_ms": request.max_duration_ms,
+                "headless": request.headless,
+                "session_mode": request.session_mode,
+                "trace": request.trace,
+                "max_artifact_size_mb": request.max_artifact_size_mb,
+                "max_artifacts": request.max_artifacts,
+            },
+            wait_for_completion=request.wait_for_completion,
+        )
+        return BrowserAgentRunResponse(**result)
+    except Exception as e:
+        logger.error(f"Browser agent run error: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.get("/browser/agent/runs/{run_id}", response_model=BrowserAgentRunResponse, tags=["Browser Agent"])
+async def browser_agent_run_status(run_id: str, include_steps: bool = False, steps_limit: int = 200):
+    """Get status/details for a browser agent run."""
+    if not browser_agent_service:
+        raise HTTPException(status_code=503, detail="Browser agent service not initialized")
+
+    if include_steps:
+        result = await browser_agent_service.get_run_with_steps(run_id, steps_limit=steps_limit)
+    else:
+        result = await browser_agent_service.get_run(run_id)
+    if not result:
+        raise HTTPException(status_code=404, detail="Run not found")
+    return BrowserAgentRunResponse(**result)
+
+
+@app.get("/browser/agent/runs", response_model=BrowserAgentRunListResponse, tags=["Browser Agent"])
+async def browser_agent_runs(limit: int = 50):
+    """List recent browser agent runs."""
+    if not browser_agent_service:
+        raise HTTPException(status_code=503, detail="Browser agent service not initialized")
+
+    runs = await browser_agent_service.list_runs(limit=limit)
+    return BrowserAgentRunListResponse(total=len(runs), runs=[BrowserAgentRunResponse(**r) for r in runs])
+
+
+@app.post("/browser/agent/runs/{run_id}/cancel", response_model=BrowserAgentCancelResponse, tags=["Browser Agent"])
+async def browser_agent_cancel(run_id: str):
+    """Cancel an active browser agent run."""
+    if not browser_agent_service:
+        raise HTTPException(status_code=503, detail="Browser agent service not initialized")
+
+    result = await browser_agent_service.cancel_run(run_id)
+    if not result.get("ok"):
+        return BrowserAgentCancelResponse(ok=False, error=result.get("error", "Cancel failed"))
+    return BrowserAgentCancelResponse(ok=True, status=result.get("status"))
 
 
 # ------------------------------------------------------------

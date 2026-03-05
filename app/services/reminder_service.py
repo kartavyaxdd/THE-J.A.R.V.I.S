@@ -39,6 +39,15 @@ _REPEAT_ALIASES = {
 
 # Pattern: "every N minutes/hours/days" → repeat interval in seconds
 _EVERY_N_PATTERN = re.compile(r"every\s+(\d+(?:\.\d+)?)\s+(\w+)")
+_WEEKDAY_INDEX = {
+    "monday": 0,
+    "tuesday": 1,
+    "wednesday": 2,
+    "thursday": 3,
+    "friday": 4,
+    "saturday": 5,
+    "sunday": 6,
+}
 
 
 def parse_reminder_time(when: str) -> tuple[Optional[datetime], Optional[str]]:
@@ -62,6 +71,11 @@ def parse_reminder_time(when: str) -> tuple[Optional[datetime], Optional[str]]:
     now = datetime.now()
     repeat = None
 
+    # Parse "Start: ... End: ..." style outputs from parse_datetime tool.
+    m_start = re.search(r"start\s*:\s*([0-9t:\-\.z\+\s]+)", w, re.IGNORECASE)
+    if m_start:
+        w = m_start.group(1).strip()
+
     # "every N unit" — custom repeating interval (check BEFORE _REPEAT_ALIASES)
     m_every = _EVERY_N_PATTERN.match(w) 
     if m_every:
@@ -79,6 +93,17 @@ def parse_reminder_time(when: str) -> tuple[Optional[datetime], Optional[str]]:
             repeat = rep
             w = w.replace(phrase, "").strip()
             break
+
+    # Weekday support:
+    # - "every monday at 9am" => weekly repeat
+    # - "monday at 9am" => one-time next Monday
+    weekday_in_text = None
+    for day_name in _WEEKDAY_INDEX:
+        if day_name in w:
+            weekday_in_text = day_name
+            break
+    if weekday_in_text and repeat is None and when.strip().lower().startswith("every "):
+        repeat = "weekly"
 
     # "in N unit" or "N unit from now" or "after N unit"
     m = re.match(r"(?:in\s+)?(\d+(?:\.\d+)?)\s+(\w+?)(?:\s+from\s+now|\s+later)?$", w)
@@ -103,12 +128,19 @@ def parse_reminder_time(when: str) -> tuple[Optional[datetime], Optional[str]]:
             hour = 0
 
         base = now
-        if "tomorrow" in w:
+        if weekday_in_text:
+            day_target = _WEEKDAY_INDEX[weekday_in_text]
+            days_ahead = (day_target - now.weekday()) % 7
+            base = now + timedelta(days=days_ahead)
+        elif "tomorrow" in w:
             base = now + timedelta(days=1)
 
         target = base.replace(hour=hour, minute=minute, second=0, microsecond=0)
+        if weekday_in_text:
+            if target <= now:
+                target += timedelta(days=7)
         # If the time has already passed today (and no "tomorrow"), schedule for tomorrow
-        if target <= now and "tomorrow" not in w and repeat is None:
+        elif target <= now and "tomorrow" not in w and repeat is None:
             target += timedelta(days=1)
         return target, repeat
 
@@ -123,19 +155,57 @@ def parse_reminder_time(when: str) -> tuple[Optional[datetime], Optional[str]]:
         elif meridiem == "am" and hour == 12:
             hour = 0
         base = now
-        if "tomorrow" in w:
+        if weekday_in_text:
+            day_target = _WEEKDAY_INDEX[weekday_in_text]
+            days_ahead = (day_target - now.weekday()) % 7
+            base = now + timedelta(days=days_ahead)
+        elif "tomorrow" in w:
             base = now + timedelta(days=1)
         target = base.replace(hour=hour, minute=minute, second=0, microsecond=0)
-        if target <= now and "tomorrow" not in w and repeat is None:
+        if weekday_in_text:
+            if target <= now:
+                target += timedelta(days=7)
+        elif target <= now and "tomorrow" not in w and repeat is None:
             target += timedelta(days=1)
         return target, repeat
 
     # ISO / datetime string e.g. "2026-03-01 09:00"
+    if w.endswith("z"):
+        try:
+            return datetime.fromisoformat(w.replace("z", "+00:00")), repeat
+        except ValueError:
+            pass
+    try:
+        # Supports "2026-03-01T08:00:00+00:00" and similar offset forms.
+        return datetime.fromisoformat(w), repeat
+    except ValueError:
+        pass
+
     for fmt in ("%Y-%m-%dT%H:%M:%S", "%Y-%m-%dT%H:%M", "%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M"):
         try:
             return datetime.strptime(w, fmt), repeat
         except ValueError:
             pass
+
+    # Weekday phrases (e.g. "monday 9am", "every monday at 9am")
+    if weekday_in_text:
+        day_target = _WEEKDAY_INDEX[weekday_in_text]
+        m = re.search(r"(\d{1,2})(?::(\d{2}))?\s*(am|pm)?", w)
+        hour, minute = 9, 0
+        if m:
+            hour = int(m.group(1))
+            minute = int(m.group(2) or 0)
+            meridiem = m.group(3)
+            if meridiem == "pm" and hour != 12:
+                hour += 12
+            elif meridiem == "am" and hour == 12:
+                hour = 0
+
+        days_ahead = (day_target - now.weekday()) % 7
+        target = (now + timedelta(days=days_ahead)).replace(hour=hour, minute=minute, second=0, microsecond=0)
+        if target <= now:
+            target += timedelta(days=7)
+        return target, repeat
 
     # Bare relative: "tomorrow" with no time → tomorrow at 09:00
     if "tomorrow" in w:

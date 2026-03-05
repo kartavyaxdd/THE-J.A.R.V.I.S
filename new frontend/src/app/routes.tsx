@@ -6,6 +6,7 @@ import { Activity } from "./pages/Activity";
 import { Monitoring } from "./pages/Monitoring";
 import { Settings } from "./pages/Settings";
 import { Finance } from "./pages/Finance";
+import { Workflows } from "./pages/Workflows";
 
 export const router = createBrowserRouter([
   {
@@ -18,6 +19,7 @@ export const router = createBrowserRouter([
       { path: "monitoring", Component: Monitoring },
       { path: "settings", Component: Settings },
       { path: "finance", Component: Finance },
+      { path: "workflows", Component: Workflows },
       { path: "*", element: <Navigate to="/chat" replace /> },
     ],
   },

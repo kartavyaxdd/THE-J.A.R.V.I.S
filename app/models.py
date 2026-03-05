@@ -206,4 +206,225 @@ class TriggerHistoryResponse(BaseModel):
     duration_ms: int = 0
 
 
+# ============================================================================
+# BROWSER AUTOMATION MODELS (Tier 4.2)
+# ============================================================================
 
+class BrowserNavigateRequest(BaseModel):
+    """Request to navigate to a URL."""
+    url: str = Field(..., description="URL to navigate to")
+    wait_until: str = Field(default="networkidle", description="When to consider page loaded")
+    extract_content: bool = Field(default=True, description="Whether to extract content")
+    extract_type: str = Field(default="text", description="Type of content to extract")
+    headless: bool = Field(default=True, description="Run headless")
+
+
+class BrowserNavigateResponse(BaseModel):
+    """Response from browser navigation."""
+    success: bool
+    url: str
+    title: Optional[str] = None
+    status: Optional[int] = None
+    content: Optional[Dict[str, Any]] = None
+    error: Optional[str] = None
+    duration_ms: int = 0
+
+
+class BrowserScreenshotRequest(BaseModel):
+    """Request to take a screenshot."""
+    url: str = Field(..., description="URL to screenshot")
+    full_page: bool = Field(default=True, description="Capture full page")
+    selector: Optional[str] = Field(default=None, description="CSS selector for specific element")
+    filename: Optional[str] = Field(default=None, description="Custom filename")
+    headless: bool = Field(default=True, description="Run headless")
+
+
+class BrowserScreenshotResponse(BaseModel):
+    """Response from screenshot."""
+    success: bool
+    screenshot_path: Optional[str] = None
+    url: str
+    full_page: bool
+    selector: Optional[str] = None
+    error: Optional[str] = None
+    duration_ms: int = 0
+
+
+class BrowserPdfRequest(BaseModel):
+    """Request to generate PDF."""
+    url: str = Field(..., description="URL to convert")
+    filename: Optional[str] = Field(default=None, description="Custom filename")
+    wait_until: str = Field(default="networkidle", description="When to consider page loaded")
+    headless: bool = Field(default=True, description="Run headless")
+
+
+class BrowserPdfResponse(BaseModel):
+    """Response from PDF generation."""
+    success: bool
+    pdf_path: Optional[str] = None
+    filename: Optional[str] = None
+    url: str
+    error: Optional[str] = None
+    duration_ms: int = 0
+
+
+class BrowserFormRequest(BaseModel):
+    """Request to fill a web form."""
+    url: str = Field(..., description="Form page URL")
+    form_data: Dict[str, str] = Field(..., description="Field selectors and values")
+    submit_selector: Optional[str] = Field(default=None, description="Submit button selector")
+    wait_for_navigation: bool = Field(default=True, description="Wait for navigation")
+    headless: bool = Field(default=True, description="Run headless")
+
+
+class BrowserFormResponse(BaseModel):
+    """Response from form submission."""
+    success: bool
+    url: Optional[str] = None
+    title: Optional[str] = None
+    filled_fields: List[str] = Field(default_factory=list)
+    errors: Optional[List[str]] = None
+    error: Optional[str] = None
+    duration_ms: int = 0
+
+
+class BrowserScrapeRequest(BaseModel):
+    """Request to scrape web data."""
+    url: str = Field(..., description="URL to scrape")
+    selectors: Dict[str, str] = Field(..., description="Field names and CSS selectors")
+    headless: bool = Field(default=True, description="Run headless")
+
+
+class BrowserScrapeResponse(BaseModel):
+    """Response from web scraping."""
+    success: bool
+    url: str
+    title: Optional[str] = None
+    data: Dict[str, Any] = Field(default_factory=dict)
+    error: Optional[str] = None
+    duration_ms: int = 0
+
+
+class BrowserDownloadRequest(BaseModel):
+    """Request to download file."""
+    url: str = Field(..., description="URL to download from")
+    filename: Optional[str] = Field(default=None, description="Custom filename")
+    headless: bool = Field(default=True, description="Run headless")
+
+
+class BrowserDownloadResponse(BaseModel):
+    """Response from download."""
+    success: bool
+    download_path: Optional[str] = None
+    filename: Optional[str] = None
+    url: str
+    error: Optional[str] = None
+    duration_ms: int = 0
+
+
+class BrowserSessionResponse(BaseModel):
+    """Browser session info."""
+    id: str
+    browser_type: str
+    headless: bool
+    created_at: str
+    last_activity: str
+    page_count: int
+    is_idle: bool
+
+
+class BrowserSessionListResponse(BaseModel):
+    """List of browser sessions."""
+    sessions: List[BrowserSessionResponse]
+    total: int
+
+
+# ============================================================================
+# BROWSER AI AGENT MODELS
+# ============================================================================
+
+class BrowserAgentStep(BaseModel):
+    """Single action for the browser AI agent."""
+    id: Optional[str] = None
+    action: str = Field(..., description="goto|click|type|select|wait_for|extract|screenshot|download|pdf|scroll|evaluate_js|end")
+    url: Optional[str] = None
+    selector: Optional[str] = None
+    value: Optional[str] = None
+    field: Optional[str] = None
+    extract_type: Optional[str] = None
+    wait_until: Optional[str] = None
+    load_state: Optional[str] = None
+    timeout_ms: Optional[int] = Field(default=30000, ge=100, le=180000)
+    retry: Optional[int] = Field(default=1, ge=1, le=5)
+    filename: Optional[str] = None
+    full_page: Optional[bool] = True
+    script: Optional[str] = None
+    y: Optional[int] = None
+    fallback_selectors: Optional[List[str]] = None
+    on_failure: Optional[str] = None
+    max_size_mb: Optional[int] = Field(default=50, ge=1, le=100)
+
+
+class BrowserAgentPlanRequest(BaseModel):
+    """Request to generate browser agent plan from goal."""
+    goal: str = Field(..., min_length=1, max_length=4000)
+    max_steps: int = Field(default=25, ge=1, le=100)
+    max_duration_ms: int = Field(default=120000, ge=1000, le=900000)
+    headless: bool = True
+    session_mode: str = Field(default="ephemeral", description="ephemeral|persistent")
+    trace: bool = True
+    max_artifact_size_mb: int = Field(default=25, ge=1, le=200)
+    max_artifacts: int = Field(default=20, ge=1, le=200)
+
+
+class BrowserAgentRunRequest(BaseModel):
+    """Request to run browser AI agent."""
+    goal: str = Field(..., min_length=1, max_length=4000)
+    plan: Optional[List[BrowserAgentStep]] = None
+    max_steps: int = Field(default=25, ge=1, le=100)
+    max_duration_ms: int = Field(default=120000, ge=1000, le=900000)
+    headless: bool = True
+    session_mode: str = Field(default="ephemeral", description="ephemeral|persistent")
+    trace: bool = True
+    max_artifact_size_mb: int = Field(default=25, ge=1, le=200)
+    max_artifacts: int = Field(default=20, ge=1, le=200)
+    wait_for_completion: bool = True
+
+
+class BrowserAgentStepLog(BaseModel):
+    timestamp: str
+    step_index: int
+    step_id: str
+    action: str
+    attempt: int
+    success: bool
+    latency_ms: int
+    result: Optional[Dict[str, Any]] = None
+    error: Optional[str] = None
+
+
+class BrowserAgentRunResponse(BaseModel):
+    run_id: str
+    goal: str
+    status: str = Field(..., description="queued|running|succeeded|failed|canceled")
+    created_at: str
+    started_at: Optional[str] = None
+    finished_at: Optional[str] = None
+    error_code: Optional[str] = None
+    error_message: Optional[str] = None
+    steps_executed: int = 0
+    final_data: Dict[str, Any] = Field(default_factory=dict)
+    artifacts: Dict[str, List[str]] = Field(default_factory=dict)
+    metrics: Dict[str, Any] = Field(default_factory=dict)
+    step_logs: List[Dict[str, Any]] = Field(default_factory=list)
+
+
+class BrowserAgentCancelResponse(BaseModel):
+    ok: bool
+    status: Optional[str] = None
+    error: Optional[str] = None
+
+
+class BrowserAgentRunListResponse(BaseModel):
+    total: int
+    runs: List[BrowserAgentRunResponse] = Field(default_factory=list)

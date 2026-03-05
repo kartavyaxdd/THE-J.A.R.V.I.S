@@ -33,3 +33,7 @@ pytesseract
 Pillow
 pdf2image
 rapidocr-onnxruntime
+
+# Browser Automation (Tier 4.2)
+playwright>=1.40.0
+playwright-stealth

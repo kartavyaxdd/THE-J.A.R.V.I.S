@@ -607,16 +607,35 @@ class NaturalLanguageScheduler:
         return "0 * * * *"
 
 
+# Import robustness layer
+try:
+    from app.services.trigger_engine_robust import (
+        TriggerValidationError,
+        TriggerMetrics, 
+        GlobalMetrics,
+        RetryPolicy,
+        CronValidator,
+        TriggerValidator,
+        AtomicPersistence,
+    )
+    ROBUSTNESS_AVAILABLE = True
+except ImportError:
+    ROBUSTNESS_AVAILABLE = False
+
+
 class TriggerEngine:
     """
-    Main trigger engine service.
-    
+    Main trigger engine service - Production Ready.
+
     Features:
-    - Cron-based scheduling
-    - Event-driven triggers
-    - Webhook receivers
-    - Condition evaluation
-    - Action chaining
+    - Cron-based scheduling with validation
+    - Event-driven triggers with pub/sub
+    - Webhook receivers with payload validation
+    - Condition evaluation with multiple types
+    - Action chaining with retry logic
+    - Comprehensive metrics and health monitoring
+    - Atomic persistence with recovery
+    - Graceful shutdown handling
     """
 
     def __init__(self):
@@ -626,17 +645,30 @@ class TriggerEngine:
         self._action_executor = ActionExecutor()
         self._cron_parser = CronParser()
         self._nl_scheduler = NaturalLanguageScheduler()
-        
+
         self._execution_history: List[ExecutionRecord] = []
         self._running = False
         self._scheduler_thread: Optional[threading.Thread] = None
         self._lock = threading.RLock()
-        
+        self._shutdown_event = threading.Event()
+
         # Rate limiting
-        self._execution_counts: Dict[str, List[float]] = {}  # trigger_id -> [timestamps]
-        
+        self._execution_counts: Dict[str, List[float]] = {} # trigger_id -> [timestamps]
+
+        # Robustness features
+        self._metrics: Dict[str, TriggerMetrics] = {}
+        self._global_metrics = GlobalMetrics() if ROBUSTNESS_AVAILABLE else None
+        self._validator = TriggerValidator() if ROBUSTNESS_AVAILABLE else None
+        self._persistence = AtomicPersistence(TRIGGERS_DIR) if ROBUSTNESS_AVAILABLE else None
+        self._retry_policy = RetryPolicy(max_retries=3, base_delay=1.0) if ROBUSTNESS_AVAILABLE else None
+
         # Load existing triggers
-        self._load()
+        self._load_with_recovery()
+        
+        # Start health check thread
+        if ROBUSTNESS_AVAILABLE:
+            self._health_check_thread: Optional[threading.Thread] = None
+            self._start_health_checks()
 
     def _load(self) -> None:
         """Load triggers from disk."""
@@ -827,9 +859,10 @@ class TriggerEngine:
                     logger.warning(f"Action failed: {result.get('error')}")
             
             # Record success
+            duration_ms = int((time.time() - start_time) * 1000)
             trigger.last_triggered = datetime.now(timezone.utc).isoformat()
             trigger.execution_count += 1
-            
+
             record = ExecutionRecord(
                 trigger_id=trigger.id,
                 trigger_name=trigger.name,
@@ -838,14 +871,18 @@ class TriggerEngine:
                 conditions_met=conditions_met,
                 actions_executed=actions_executed,
                 success=True,
-                duration_ms=int((time.time() - start_time) * 1000)
+                duration_ms=duration_ms
             )
             self._execution_history.append(record)
             
+            # Record metrics
+            self._record_execution_metrics(trigger.id, True, duration_ms)
+
         except Exception as e:
             logger.error(f"Trigger execution error: {e}")
             trigger.error_count += 1
-            
+            duration_ms = int((time.time() - start_time) * 1000)
+
             record = ExecutionRecord(
                 trigger_id=trigger.id,
                 trigger_name=trigger.name,
@@ -855,52 +892,291 @@ class TriggerEngine:
                 actions_executed=[],
                 success=False,
                 error=str(e),
-                duration_ms=int((time.time() - start_time) * 1000)
+                duration_ms=duration_ms
             )
             self._execution_history.append(record)
-        
+            
+            # Record metrics
+            self._record_execution_metrics(trigger.id, False, duration_ms, str(e))
+
         finally:
             self._save()
+            self._save_metrics()
+
+    # =========================================================================
+    # Robustness Methods
+    # =========================================================================
+
+    def _load_with_recovery(self) -> None:
+        """Load triggers with automatic recovery from backup."""
+        if self._persistence:
+            # Load triggers with recovery
+            data = self._persistence.load_with_recovery("triggers.json", {"triggers": []})
+            for t_data in data.get("triggers", []):
+                try:
+                    trigger = Trigger(**t_data)
+                    self._triggers[trigger.id] = trigger
+                except Exception as e:
+                    logger.error(f"Failed to load trigger: {e}")
+            logger.info(f"Loaded {len(self._triggers)} triggers (with recovery)")
+            
+            # Load history
+            history_data = self._persistence.load_with_recovery("history.json", {"history": []})
+            for h in history_data.get("history", []):
+                try:
+                    self._execution_history.append(ExecutionRecord(**h))
+                except Exception as e:
+                    logger.error(f"Failed to load history record: {e}")
+            
+            # Load metrics
+            metrics_data = self._persistence.load_with_recovery("metrics.json", {})
+            for tid, mdata in metrics_data.items():
+                try:
+                    if ROBUSTNESS_AVAILABLE:
+                        self._metrics[tid] = TriggerMetrics(
+                            trigger_id=tid,
+                            **{k: v for k, v in mdata.items() if k != 'trigger_id'}
+                        )
+                except Exception as e:
+                    logger.error(f"Failed to load metrics for {tid}: {e}")
+        else:
+            # Fallback to simple loading
+            self._load()
+
+    def _save(self) -> None:
+        """Save triggers with atomic persistence."""
+        if self._persistence:
+            try:
+                data = {"triggers": [asdict(t) for t in self._triggers.values()]}
+                self._persistence.save_atomic(data, "triggers.json")
+                
+                # Save history
+                history_data = {"history": [asdict(h) for h in self._execution_history[-1000:]]}
+                self._persistence.save_atomic(history_data, "history.json")
+            except Exception as e:
+                logger.error(f"Failed to save triggers: {e}")
+        else:
+            # Fallback to simple saving
+            try:
+                TRIGGERS_DIR.mkdir(parents=True, exist_ok=True)
+                data = {"triggers": [asdict(t) for t in self._triggers.values()]}
+                TRIGGERS_FILE.write_text(json.dumps(data, indent=2))
+                history_data = {"history": [asdict(h) for h in self._execution_history[-1000:]]}
+                HISTORY_FILE.write_text(json.dumps(history_data, indent=2))
+            except Exception as e:
+                logger.error(f"Failed to save triggers: {e}")
+
+    def _save_metrics(self) -> None:
+        """Save metrics to disk."""
+        if self._persistence:
+            try:
+                metrics_data = {
+                    tid: m.to_dict() for tid, m in self._metrics.items()
+                }
+                self._persistence.save_atomic(metrics_data, "metrics.json")
+            except Exception as e:
+                logger.error(f"Failed to save metrics: {e}")
+
+    def _start_health_checks(self) -> None:
+        """Start periodic health check thread."""
+        if not ROBUSTNESS_AVAILABLE:
+            return
+            
+        def health_check_loop():
+            while not self._shutdown_event.is_set():
+                try:
+                    self._perform_health_check()
+                    self._shutdown_event.wait(300)  # Check every 5 minutes
+                except Exception as e:
+                    logger.error(f"Health check error: {e}")
+        
+        self._health_check_thread = threading.Thread(target=health_check_loop, daemon=True)
+        self._health_check_thread.start()
+        logger.info("Health check thread started")
+
+    def _perform_health_check(self) -> None:
+        """Perform health check on all triggers."""
+        if not ROBUSTNESS_AVAILABLE:
+            return
+            
+        for trigger_id, metrics in self._metrics.items():
+            health = metrics.get_health()
+            if health.value == "error":
+                logger.warning(
+                    f"Trigger {trigger_id} is in ERROR state: "
+                    f"{metrics.consecutive_failures} consecutive failures"
+                )
+                # Auto-disable triggers with too many failures
+                if metrics.consecutive_failures >= 10:
+                    logger.error(f"Auto-disabling trigger {trigger_id} due to repeated failures")
+                    self.disable_trigger(trigger_id)
+
+    def stop(self) -> None:
+        """Stop the trigger engine gracefully."""
+        logger.info("Shutting down trigger engine...")
+        self._shutdown_event.set()
+        self._running = False
+        
+        if self._scheduler_thread:
+            self._scheduler_thread.join(timeout=10)
+        
+        if self._health_check_thread:
+            self._health_check_thread.join(timeout=5)
+        
+        # Final save
+        self._save()
+        self._save_metrics()
+        
+        logger.info("Trigger engine stopped")
+
+    def request_graceful_shutdown(self) -> None:
+        """Request a graceful shutdown."""
+        self._shutdown_event.set()
+
+    def validate_trigger(self, trigger_data: Dict[str, Any]) -> Tuple[bool, Optional[str]]:
+        """Validate trigger configuration."""
+        if self._validator:
+            return self._validator.validate_trigger(trigger_data)
+        return True, None
+
+    def get_trigger_health(self, trigger_id: str) -> Dict[str, Any]:
+        """Get health status for a trigger."""
+        if trigger_id not in self._metrics:
+            return {"status": "unknown", "message": "No metrics available"}
+        return self._metrics[trigger_id].to_dict()
+
+    def get_system_health(self) -> Dict[str, Any]:
+        """Get overall system health."""
+        if not ROBUSTNESS_AVAILABLE or not self._global_metrics:
+            return {"status": "unknown", "message": "Metrics not available"}
+        
+        health = self._global_metrics.to_dict()
+        health["triggers"] = {
+            tid: m.to_dict() for tid, m in self._metrics.items()
+        }
+        
+        # Determine overall status
+        error_count = sum(1 for m in self._metrics.values() if m.get_health().value == "error")
+        degraded_count = sum(1 for m in self._metrics.values() if m.get_health().value == "degraded")
+        
+        if error_count > 0:
+            health["overall_status"] = "error"
+        elif degraded_count > 0:
+            health["overall_status"] = "degraded"
+        else:
+            health["overall_status"] = "healthy"
+        
+        return health
+
+    def _record_execution_metrics(
+        self,
+        trigger_id: str,
+        success: bool,
+        duration_ms: int,
+        error: Optional[str] = None
+    ) -> None:
+        """Record execution metrics."""
+        if not ROBUSTNESS_AVAILABLE:
+            return
+        
+        if trigger_id not in self._metrics:
+            self._metrics[trigger_id] = TriggerMetrics(trigger_id=trigger_id)
+        
+        self._metrics[trigger_id].record_execution(success, duration_ms, error)
+        self._global_metrics.total_executions += 1
+        if not success:
+            self._global_metrics.total_failures += 1
 
     # =========================================================================
     # Public API
     # =========================================================================
 
     def create_trigger(self, trigger: Trigger) -> Trigger:
-        """Create a new trigger."""
+        """Create a new trigger with validation."""
         with self._lock:
+            # Validate trigger configuration
+            if self._validator:
+                trigger_dict = asdict(trigger)
+                valid, error = self._validator.validate_trigger(trigger_dict)
+                if not valid:
+                    raise TriggerValidationError(f"Trigger validation failed: {error}")
+            
+            # Generate ID if not provided
             if not trigger.id:
                 trigger.id = self._generate_id(trigger.name)
+            
+            # Check for duplicate names (optional, warn only)
+            for existing in self._triggers.values():
+                if existing.name == trigger.name and existing.id != trigger.id:
+                    logger.warning(f"Trigger with name '{trigger.name}' already exists")
             
             self._triggers[trigger.id] = trigger
             self._save()
             
-            logger.info(f"Created trigger: {trigger.name}")
+            # Initialize metrics
+            if ROBUSTNESS_AVAILABLE and trigger.id not in self._metrics:
+                self._metrics[trigger.id] = TriggerMetrics(trigger_id=trigger.id)
+                self._save_metrics()
+            
+            # Update global metrics
+            if self._global_metrics:
+                self._global_metrics.total_triggers += 1
+                self._global_metrics.active_triggers = sum(1 for t in self._triggers.values() if t.enabled)
+
+            logger.info(f"Created trigger: {trigger.name} (ID: {trigger.id})")
             return trigger
 
     def update_trigger(self, trigger_id: str, updates: Dict) -> Optional[Trigger]:
-        """Update an existing trigger."""
+        """Update an existing trigger with validation."""
         with self._lock:
             if trigger_id not in self._triggers:
                 return None
             
             trigger = self._triggers[trigger_id]
             
+            # Validate updates if validator available
+            if self._validator:
+                # Create a copy with updates applied
+                trigger_copy = {**asdict(trigger), **updates}
+                valid, error = self._validator.validate_trigger(trigger_copy)
+                if not valid:
+                    logger.error(f"Trigger update validation failed: {error}")
+                    return None
+
             for key, value in updates.items():
                 if hasattr(trigger, key):
                     setattr(trigger, key, value)
-            
+
             trigger.updated_at = datetime.now(timezone.utc).isoformat()
             self._save()
             
+            # Update global metrics
+            if self._global_metrics:
+                self._global_metrics.active_triggers = sum(1 for t in self._triggers.values() if t.enabled)
+
+            logger.info(f"Updated trigger: {trigger.name} (ID: {trigger_id})")
             return trigger
 
     def delete_trigger(self, trigger_id: str) -> bool:
-        """Delete a trigger."""
+        """Delete a trigger and its metrics."""
         with self._lock:
             if trigger_id in self._triggers:
+                trigger = self._triggers[trigger_id]
                 del self._triggers[trigger_id]
+                
+                # Clean up metrics
+                if trigger_id in self._metrics:
+                    del self._metrics[trigger_id]
+                
                 self._save()
+                self._save_metrics()
+                
+                # Update global metrics
+                if self._global_metrics:
+                    self._global_metrics.total_triggers -= 1
+                    self._global_metrics.active_triggers = sum(1 for t in self._triggers.values() if t.enabled)
+                
+                logger.info(f"Deleted trigger: {trigger_id}")
                 return True
             return False
 

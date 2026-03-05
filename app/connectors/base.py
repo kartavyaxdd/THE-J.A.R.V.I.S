@@ -503,6 +503,13 @@ class BaseConnector(ABC):
 
                     # Don't retry client errors (4xx) except 429 (rate limit)
                     if 400 <= response.status_code < 500 and response.status_code != 429:
+                        if response.status_code == 401:
+                            lower_error = str(response_data).lower()
+                            if "invalid credentials" in lower_error or "unauthenticated" in lower_error:
+                                error_msg += (
+                                    " | OAuth token is invalid or expired. Re-authenticate via "
+                                    "/auth/google/url then /auth/google/callback."
+                                )
                         self._update_metrics(False, latency_ms)
                         return ConnectorResponse(
                             success=False,

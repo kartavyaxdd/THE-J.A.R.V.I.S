@@ -380,3 +380,89 @@ export const triggers = {
   events: () => get<{ events: string[] }>("/triggers/events"),
   createFromNLP: (text: string) => post<{ trigger: Trigger }>("/triggers/from-natural-language", { text }),
 };
+
+// Workflow API (Tier 4.3)
+export interface Workflow {
+  id: string;
+  name: string;
+  description?: string;
+  enabled: boolean;
+  created_at: string;
+  updated_at: string;
+  steps: WorkflowStep[];
+  variables?: WorkflowVariableDef[];
+  tags: string[];
+  last_executed?: string;
+  execution_count: number;
+  error_count: number;
+}
+
+export interface WorkflowStep {
+  id: string;
+  name?: string;
+  description?: string;
+  action: TriggerAction;
+  next_steps: string[];
+  conditions?: TriggerCondition;
+  output_mapping?: Record<string, string>;
+  retry_on_error?: RetryPolicy;
+  timeout_seconds?: number;
+  on_error?: "continue" | "stop" | "retry";
+}
+
+export interface WorkflowVariableDef {
+  name: string;
+  type: "string" | "number" | "boolean" | "object" | "array";
+  description?: string;
+  default?: any;
+  required?: boolean;
+}
+
+export interface WorkflowExecution {
+  id: string;
+  workflow_id: string;
+  status: "pending" | "running" | "completed" | "failed" | "cancelled";
+  started_at?: string;
+  finished_at?: string;
+  inputs: Record<string, any>;
+  step_results: Record<string, any>;
+  duration_seconds?: number;
+  steps_executed: number;
+  steps_total: number;
+  error_message?: string;
+  error_step_id?: string;
+}
+
+export interface WorkflowExecuteRequest {
+  variables?: Record<string, any>;
+  test_mode?: boolean;
+}
+
+export interface WorkflowExecuteResponse {
+  execution_id: string;
+  status: string;
+  result?: Record<string, any>;
+  error?: string;
+  duration_seconds?: number;
+}
+
+export const workflows = {
+  list: (limit: number = 100, offset: number = 0) => 
+    get<WorkflowListResponse>(`/workflows?limit=${limit}&offset=${offset}`),
+  
+  get: (id: string) => get<{ workflow: Workflow }>(`/workflows/${id}`),
+  
+  create: (workflow: Partial<Workflow>) => 
+    post<{ workflow: Workflow }>("/workflows", workflow),
+  
+  update: (id: string, workflow: Partial<Workflow>) => 
+    put<{ workflow: Workflow }>(`/workflows/${id}`, workflow),
+  
+  delete: (id: string) => del(`/workflows/${id}`),
+  
+  execute: (id: string, request?: WorkflowExecuteRequest) => 
+    post<WorkflowExecuteResponse>(`/workflows/${id}/execute`, request || {}),
+  
+  getExecutions: (id: string, limit: number = 50) => 
+    get<{ executions: WorkflowExecution[] }>(`/workflows/${id}/executions?limit=${limit}`),
+};

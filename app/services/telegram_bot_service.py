@@ -192,16 +192,71 @@ class TelegramBotService:
 
             response_text = result.get("response", "I'm sorry, I couldn't process that.")
 
+            # Format code blocks for Telegram (use ``` properly)
+            response_text = self._format_for_telegram(response_text)
+
             # If the user sent a voice note, optionally reply with TTS audio.
             if voice_input and self._telegram_voice_replies_enabled() and self.tts_service:
                 if self._send_voice_reply(response_text, chat_id):
                     return
 
-            self.telegram_service.send_message(response_text, chat_id)
+            # Send response with intelligent chunking (Telegram limit: 4096 chars)
+            self._send_chunked_message(response_text, chat_id)
 
         except Exception as e:
             logger.error("Failed to process Telegram message: %s\n%s", e, traceback.format_exc())
             self.telegram_service.send_message("I encountered an error processing your request.", chat_id)
+
+    def _format_for_telegram(self, text: str) -> str:
+        """Format response for Telegram - clean, mobile-optimized."""
+        if not text:
+            return text
+        # Ensure code blocks use triple backticks
+        text = text.replace("```python", "```").replace("```js", "```")
+        return text
+
+    def _send_chunked_message(self, text: str, chat_id: str, max_length: int = 4000):
+        """Send long messages in chunks without splitting mid-thought."""
+        if not text:
+            return
+        
+        if len(text) <= max_length:
+            self.telegram_service.send_message(text, chat_id)
+            return
+        
+        # Split intelligently at paragraph or sentence boundaries
+        chunks = []
+        current = ""
+        
+        for paragraph in text.split("\n\n"):
+            if len(current) + len(paragraph) + 2 <= max_length:
+                current += paragraph + "\n\n"
+            else:
+                if current:
+                    chunks.append(current.strip())
+                # If single paragraph is too long, split by sentences
+                if len(paragraph) > max_length:
+                    sentences = paragraph.split(". ")
+                    for sentence in sentences:
+                        if len(current) + len(sentence) + 2 <= max_length:
+                            current += sentence + ". "
+                        else:
+                            if current:
+                                chunks.append(current.strip())
+                            current = sentence + ". "
+                else:
+                    current = paragraph + "\n\n"
+        
+        if current:
+            chunks.append(current.strip())
+        
+        # Send chunks
+        for i, chunk in enumerate(chunks):
+            if len(chunks) > 1:
+                footer = f"\n\n[{i+1}/{len(chunks)}]" if i < len(chunks)-1 else "\n\n[continued]"
+                self.telegram_service.send_message(chunk + footer, chat_id)
+            else:
+                self.telegram_service.send_message(chunk, chat_id)
 
     def _telegram_voice_replies_enabled(self) -> bool:
         try:

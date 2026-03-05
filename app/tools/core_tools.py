@@ -5,6 +5,8 @@ Essential tools for file operations, code execution, web search, memory (remembe
 """
 
 import logging
+import re
+import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -995,6 +997,12 @@ class CreateReminderTool(Tool):
                 when = t
             else:
                 when = next((str(kwargs[k]) for k in _when_keys if k in kwargs and kwargs[k]), "")
+        # parse_datetime tool may be passed through as:
+        # "Start: 2026-03-05T09:00:00Z\nEnd: 2026-03-05T10:00:00Z"
+        if when and "start:" in when.lower():
+            m = re.search(r"start\s*:\s*([^\n]+)", when, re.IGNORECASE)
+            if m:
+                when = m.group(1).strip()
         if not message or not when:
             return {"status": "error", "output": "", "error": f"Missing required fields. Received: message={message!r}, when={when!r}, extra={list(kwargs.keys())}"}
         result = self.reminder_service.add(message, when)
@@ -1303,7 +1311,7 @@ class ManageTriggersTool(Tool):
                 ToolParameter(
                     "name",
                     str,
-                    "Trigger name (required for create/get/delete). Keep descriptive.",
+                    "Optional trigger name for create. If omitted, Jarvis auto-generates one.",
                     required=False,
                 ),
                 ToolParameter(
@@ -1355,7 +1363,7 @@ class ManageTriggersTool(Tool):
     def _parse_actions(self, actions_str: str) -> list:
         """Parse action string into action configs."""
         if not actions_str:
-            return [{"type": "log", "params": {"message": "Trigger executed"}}]
+            return [{"type": "notification", "params": {"message": "Trigger fired", "channels": ["telegram"]}}]
 
         actions = []
         for action in actions_str.split(";;"):
@@ -1413,23 +1421,59 @@ class ManageTriggersTool(Tool):
                     "params": {"prompt": params}
                 })
 
-        return actions if actions else [{"type": "log", "params": {"message": "Trigger executed"}}]
+        return actions if actions else [{"type": "notification", "params": {"message": "Trigger fired", "channels": ["telegram"]}}]
+
+    def _infer_trigger_name(self, **kwargs) -> str:
+        """Infer a reasonable trigger name when the caller omits it."""
+        # Prefer quoted names from description/condition text: called "X" / named "X".
+        for key in ("description", "condition", "actions", "schedule"):
+            text = str(kwargs.get(key) or "")
+            if not text:
+                continue
+            m = re.search(r'(?:called|named)\s+["\']([^"\']+)["\']', text, re.IGNORECASE)
+            if m:
+                candidate = m.group(1).strip()
+                if candidate:
+                    return candidate[:100]
+
+        event = str(kwargs.get("event") or "").strip()
+        if event:
+            return f"{event.replace('_', ' ').title()} Trigger"[:100]
+
+        schedule = str(kwargs.get("schedule") or "").strip()
+        if schedule:
+            return f"Scheduled Trigger - {schedule}"[:100]
+
+        return f"Auto Trigger {int(time.time())}"
 
     def execute(self, action: str, **kwargs) -> Dict[str, Any]:
         try:
             engine = self._get_engine()
+            action = (action or "").strip().lower()
+            if action in ("create_trigger", "new", "add"):
+                action = "create"
+            elif action in ("remove",):
+                action = "delete"
 
             if action == "create":
-                name = kwargs.get("name")
+                # Accept common alias params emitted by the planner.
+                name = (
+                    kwargs.get("name")
+                    or kwargs.get("trigger_name")
+                    or kwargs.get("trigger")
+                    or ""
+                ).strip()
+                auto_named = False
                 if not name:
-                    return {"status": "error", "output": "", "error": "name is required for create action"}
+                    name = self._infer_trigger_name(**kwargs)
+                    auto_named = True
 
                 from app.services.trigger_engine import Trigger
 
                 # Parse source (schedule or event)
                 sources = []
-                schedule = kwargs.get("schedule")
-                event = kwargs.get("event")
+                schedule = kwargs.get("schedule") or kwargs.get("time") or kwargs.get("when")
+                event = kwargs.get("event") or kwargs.get("source_event")
 
                 if schedule:
                     # Convert natural language to cron if needed
@@ -1447,11 +1491,17 @@ class ManageTriggersTool(Tool):
 
                 # Parse conditions
                 conditions = []
-                if kwargs.get("condition") and not event:
-                    conditions.append({"type": "simple", "expr": kwargs["condition"]})
+                condition = kwargs.get("condition") or kwargs.get("filter") or kwargs.get("rule")
+                if condition and not event:
+                    conditions.append({"type": "simple", "expr": condition})
 
                 # Parse actions
-                actions = self._parse_actions(kwargs.get("actions", ""))
+                actions_text = kwargs.get("actions", "")
+                if not actions_text:
+                    notif_msg = kwargs.get("notification") or kwargs.get("message")
+                    if notif_msg:
+                        actions_text = f"notification:{notif_msg}"
+                actions = self._parse_actions(actions_text)
 
                 trigger = Trigger(
                     id="",
@@ -1465,7 +1515,10 @@ class ManageTriggersTool(Tool):
                 created = engine.create_trigger(trigger)
                 return {
                     "status": "ok",
-                    "output": f"Trigger created: '{name}' (ID: {created.id})",
+                    "output": (
+                        f"Trigger created: '{name}' (ID: {created.id})"
+                        + (" [auto-named]" if auto_named else "")
+                    ),
                     "trigger_id": created.id,
                     "error": ""
                 }
@@ -1612,8 +1665,17 @@ def create_core_tools(
         tools.append(GetProjectContextTool(graph_service))
     if telegram_service:
         tools.append(SendToTelegramTool(telegram_service))
-    
+
     # Always add trigger management tool
     tools.append(ManageTriggersTool())
     
+    # Browser automation tools (Tier 4.2)
+    try:
+        from app.tools.browser_tools import create_browser_tools
+        browser_tools = create_browser_tools()
+        tools.extend(browser_tools)
+        logger.info(f"Registered {len(browser_tools)} browser automation tools")
+    except Exception as e:
+        logger.warning(f"Could not load browser tools: {e}")
+
     return tools
