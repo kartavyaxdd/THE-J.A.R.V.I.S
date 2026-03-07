@@ -1,0 +1,152 @@
+@keyframes fade-in {
+  from { opacity: 0; transform: translateY(5px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+@keyframes pulse-ring {
+  0% { transform: scale(0.95); box-shadow: 0 0 0 0 rgba(0, 212, 255, 0.7); }
+  70% { transform: scale(1); box-shadow: 0 0 0 8px rgba(0, 212, 255, 0); }
+  100% { transform: scale(0.95); box-shadow: 0 0 0 0 rgba(0, 212, 255, 0); }
+}
+
+@keyframes scanline {
+  0% { top: -10%; }
+  100% { top: 110%; }
+}
+
+@keyframes gridPulse {
+  0%, 100% { opacity: 0.04; }
+  50% { opacity: 0.08; }
+}
+
+@keyframes nodeRunScan {
+  0% { top: 0; opacity: 0; }
+  10% { opacity: 1; }
+  90% { opacity: 1; }
+  100% { top: 100%; opacity: 0; }
+}
+
+@keyframes edgeDash {
+  0% { stroke-dashoffset: 24; }
+  100% { stroke-dashoffset: 0; }
+}
+
+@keyframes glowPulse {
+  0%, 100% { filter: drop-shadow(0 0 3px rgba(0,212,255,0.4)); }
+  50% { filter: drop-shadow(0 0 8px rgba(0,212,255,0.7)); }
+}
+
+/* JARVIS-style scrollbar */
+.custom-scrollbar::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+.custom-scrollbar::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.custom-scrollbar::-webkit-scrollbar-thumb {
+  background: rgba(0, 212, 255, 0.15);
+  border-radius: 10px;
+}
+
+.custom-scrollbar::-webkit-scrollbar-thumb:hover {
+  background: rgba(0, 212, 255, 0.3);
+}
+
+/* Base resets - JARVIS Dark */
+body {
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  background-color: #050510;
+  color: #FFFFFF;
+}
+
+/* Transparent pane for ReactFlow */
+.react-flow__pane {
+  background-color: transparent !important;
+}
+
+/* JARVIS glass material */
+.jarvis-glass {
+  background: rgba(8, 8, 24, 0.82);
+  backdrop-filter: blur(24px);
+  -webkit-backdrop-filter: blur(24px);
+  border: 1px solid rgba(0, 212, 255, 0.08);
+}
+
+.jarvis-input {
+  box-shadow: inset 0 1px 3px rgba(0, 0, 0, 0.4);
+}
+
+/* Input focus rings - JARVIS cyan */
+input:focus, textarea:focus, select:focus {
+  outline: none;
+  border-color: rgba(0, 212, 255, 0.5) !important;
+  box-shadow: 0 0 0 3px rgba(0, 212, 255, 0.12), 0 0 12px rgba(0, 212, 255, 0.08) !important;
+}
+
+/* Custom edge animation */
+.react-flow__edge-path {
+  stroke-linecap: round;
+}
+
+.react-flow__edge.animated path {
+  animation: edgeDash 0.6s linear infinite;
+}
+
+/* ReactFlow controls */
+.react-flow__controls button {
+  background: transparent !important;
+  border-bottom: 1px solid rgba(0,212,255,0.06) !important;
+  color: #00D4FF !important;
+  fill: #00D4FF !important;
+}
+.react-flow__controls button:hover {
+  background: rgba(0,212,255,0.08) !important;
+}
+.react-flow__controls button svg {
+  fill: #00D4FF !important;
+}
+
+/* ReactFlow attribution hide */
+.react-flow__attribution {
+  display: none !important;
+}
+
+/* Node running scan effect */
+.node-scan-line {
+  position: absolute;
+  left: 0;
+  width: 100%;
+  height: 2px;
+  background: linear-gradient(90deg, transparent, #00D4FF, transparent);
+  animation: nodeRunScan 1.2s ease-in-out infinite;
+  pointer-events: none;
+  z-index: 50;
+}
+
+/* Grid background overlay */
+.jarvis-grid-overlay {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 0;
+  background-image:
+    linear-gradient(rgba(0,212,255,0.03) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(0,212,255,0.03) 1px, transparent 1px);
+  background-size: 60px 60px;
+  animation: gridPulse 4s ease-in-out infinite;
+}
+
+/* Scan line overlay for canvas */
+.jarvis-scanline {
+  position: absolute;
+  left: 0;
+  width: 100%;
+  height: 80px;
+  background: linear-gradient(180deg, transparent, rgba(0,212,255,0.02), transparent);
+  animation: scanline 6s linear infinite;
+  pointer-events: none;
+  z-index: 1;
+}

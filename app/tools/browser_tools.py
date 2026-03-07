@@ -64,14 +64,18 @@ class _BackgroundLoopRunner:
             self._thread = None
         if loop and not loop.is_closed():
             try:
-                from app.services.browser_service import get_browser_service
-                get_browser_service().shutdown()
                 from app.services.browser_agent_service import get_browser_agent_service
                 cleanup_future = asyncio.run_coroutine_threadsafe(
                     get_browser_agent_service().cleanup(),
                     loop,
                 )
                 cleanup_future.result(timeout=5)
+                from app.services.browser_service import get_browser_service
+                shutdown_future = asyncio.run_coroutine_threadsafe(
+                    get_browser_service().shutdown_async(),
+                    loop,
+                )
+                shutdown_future.result(timeout=10)
             except Exception:
                 pass
             loop.call_soon_threadsafe(loop.stop)
@@ -183,7 +187,7 @@ class BrowseUrlTool(BrowserToolBase):
                 ToolParameter("extract_content", bool, "Whether to extract page content (default: True)", required=False, default=True),
                 ToolParameter("extract_type", str, "What to extract: 'text' (default), 'html', 'links', 'images'", required=False, default="text"),
                 ToolParameter("wait_until", str, "When to consider page loaded: 'load', 'domcontentloaded', 'networkidle' (default)", required=False, default="networkidle"),
-                ToolParameter("headless", bool, "Run browser headless (default: True - invisible)", required=False, default=True),
+                ToolParameter("headless", bool, "Run browser headless (default: False - visible)", required=False, default=False),
             ],
             returns="Page info including URL, title, status, and extracted content",
             dangerous=False,
@@ -196,7 +200,7 @@ class BrowseUrlTool(BrowserToolBase):
         extract_content: bool = True,
         extract_type: str = "text",
         wait_until: str = "networkidle",
-        headless: bool = True,
+        headless: bool = False,
     ) -> Dict[str, Any]:
         ok, error, normalized_url = _validate_url(url)
         if not ok:
@@ -263,7 +267,7 @@ class TakeWebScreenshotTool(BrowserToolBase):
                 ToolParameter("full_page", bool, "Capture full page (True) or just visible area (False). Default: True", required=False, default=True),
                 ToolParameter("selector", str, "CSS selector to capture specific element (optional, e.g., '#content', '.main')", required=False),
                 ToolParameter("filename", str, "Custom filename (optional, will auto-generate if not provided)", required=False),
-                ToolParameter("headless", bool, "Run browser headless (default: True)", required=False, default=True),
+                ToolParameter("headless", bool, "Run browser headless (default: False)", required=False, default=False),
             ],
             returns="Path to saved screenshot file",
             dangerous=False,
@@ -276,7 +280,7 @@ class TakeWebScreenshotTool(BrowserToolBase):
         full_page: bool = True,
         selector: str = None,
         filename: str = None,
-        headless: bool = True,
+        headless: bool = False,
     ) -> Dict[str, Any]:
         ok, error, normalized_url = _validate_url(url)
         if not ok:
@@ -330,13 +334,13 @@ class FillWebFormTool(BrowserToolBase):
                     "form_data",
                     str,
                     "Form data as key=value pairs separated by commas. "
-                    "Format: '#field1=value1, #field2=value2'. "
-                    "Example: '#username=john, #password=secret'",
+                    "Keys can be field names or CSS selectors. "
+                    "Format: 'email=test@example.com, #password=secret'.",
                     required=True,
                 ),
                 ToolParameter("submit_selector", str, "CSS selector for the submit button (optional, e.g., '#submit', 'button[type=submit]')", required=False),
                 ToolParameter("wait_for_navigation", bool, "Wait for page to navigate after submit (default: True)", required=False, default=True),
-                ToolParameter("headless", bool, "Run browser headless (default: True)", required=False, default=True),
+                ToolParameter("headless", bool, "Run browser headless (default: False)", required=False, default=False),
             ],
             returns="Form submission result with new page URL",
             dangerous=True,
@@ -349,7 +353,7 @@ class FillWebFormTool(BrowserToolBase):
         form_data: str,
         submit_selector: str = None,
         wait_for_navigation: bool = True,
-        headless: bool = True,
+        headless: bool = False,
     ) -> Dict[str, Any]:
         ok, error, normalized_url = _validate_url(url)
         if not ok:
@@ -404,7 +408,7 @@ class GenerateWebPdfTool(BrowserToolBase):
                 ToolParameter("url", str, "The URL to convert to PDF", required=True),
                 ToolParameter("filename", str, "Custom filename for the PDF (optional)", required=False),
                 ToolParameter("wait_until", str, "When to consider page loaded: 'load', 'domcontentloaded', 'networkidle' (default)", required=False, default="networkidle"),
-                ToolParameter("headless", bool, "Run browser headless (default: True)", required=False, default=True),
+                ToolParameter("headless", bool, "Run browser headless (default: False)", required=False, default=False),
             ],
             returns="Path to generated PDF file",
             dangerous=False,
@@ -416,7 +420,7 @@ class GenerateWebPdfTool(BrowserToolBase):
         url: str,
         filename: str = None,
         wait_until: str = "networkidle",
-        headless: bool = True,
+        headless: bool = False,
     ) -> Dict[str, Any]:
         ok, error, normalized_url = _validate_url(url)
         if not ok:
@@ -465,14 +469,14 @@ class ScrapeWebDataTool(BrowserToolBase):
             parameters=[
                 ToolParameter("url", str, "The URL to scrape", required=True),
                 ToolParameter("selectors", str, "Selectors as 'field=selector' pairs separated by commas. Example: 'title=h1, price=.price, desc=#description'", required=True),
-                ToolParameter("headless", bool, "Run browser headless (default: True)", required=False, default=True),
+                ToolParameter("headless", bool, "Run browser headless (default: False)", required=False, default=False),
             ],
             returns="Extracted data as key-value pairs",
             dangerous=False,
         )
         super().__init__(schema)
 
-    def execute(self, url: str, selectors: str, headless: bool = True) -> Dict[str, Any]:
+    def execute(self, url: str, selectors: str, headless: bool = False) -> Dict[str, Any]:
         ok, error, normalized_url = _validate_url(url)
         if not ok:
             return {"status": "error", "output": "", "error": error, "data": {}}
@@ -513,14 +517,14 @@ class DownloadFromWebTool(BrowserToolBase):
             parameters=[
                 ToolParameter("url", str, "The URL to download from", required=True),
                 ToolParameter("filename", str, "Custom filename (optional, uses server suggested name if not provided)", required=False),
-                ToolParameter("headless", bool, "Run browser headless (default: True)", required=False, default=True),
+                ToolParameter("headless", bool, "Run browser headless (default: False)", required=False, default=False),
             ],
             returns="Path to downloaded file",
             dangerous=False,
         )
         super().__init__(schema)
 
-    def execute(self, url: str, filename: str = None, headless: bool = True) -> Dict[str, Any]:
+    def execute(self, url: str, filename: str = None, headless: bool = False) -> Dict[str, Any]:
         ok, error, normalized_url = _validate_url(url)
         if not ok:
             return {"status": "error", "output": "", "error": error, "data": {}}
@@ -589,7 +593,7 @@ class RunBrowserAgentTaskTool(BrowserToolBase):
         wait_for_completion: bool = True,
         max_steps: int = 25,
         max_duration_ms: int = 120000,
-        headless: bool = True,
+        headless: bool = False,
         session_mode: str = "ephemeral",
         trace: bool = True,
         max_artifact_size_mb: int = 25,

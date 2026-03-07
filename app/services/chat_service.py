@@ -193,6 +193,9 @@ class ChatService:
         self.sessions[session_id].append(ChatMessage(role=role, content=content))
         self._touch(session_id)
 
+    def get_session_device_name(self, session_id: str) -> str:
+        return self._session_meta.get(session_id, {}).get("device_name", DEFAULT_DEVICE_NAME)
+
     def get_chat_history(self, session_id: str) -> List[ChatMessage]:
         return self.sessions.get(session_id, [])
 
@@ -621,4 +624,3 @@ class ChatService:
 
         results.sort(key=lambda s: s["modified"], reverse=True)
         return results
-

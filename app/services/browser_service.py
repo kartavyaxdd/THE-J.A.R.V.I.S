@@ -19,8 +19,10 @@ Resource Constraints (Free Tier):
 """
 
 import asyncio
+import concurrent.futures
 import json
 import logging
+import os
 import time
 import threading
 from datetime import datetime, timezone, timedelta
@@ -31,6 +33,7 @@ from enum import Enum
 import hashlib
 
 from config import BASE_DIR
+from app.services.browser_debug_logger import write_browser_debug_event
 
 logger = logging.getLogger("J.A.R.V.I.S")
 
@@ -41,6 +44,112 @@ MAX_CONCURRENT_BROWSERS = 4
 DEFAULT_PAGE_TIMEOUT = 30000  # 30 seconds
 MAX_DOWNLOAD_SIZE_MB = 50
 SESSION_IDLE_TIMEOUT_SECONDS = 300  # 5 minutes
+PREFERRED_BROWSER_CHANNELS = tuple(
+    channel.strip().lower()
+    for channel in os.getenv("JARVIS_BROWSER_CHANNELS", "chrome,msedge").split(",")
+    if channel.strip()
+)
+AUTOMATION_INDICATOR_SCRIPT = r"""
+(() => {
+  const OVERLAY_ID = "__jarvis_automation_overlay__";
+  const STYLE_ID = "__jarvis_automation_overlay_style__";
+  const ensureOverlay = () => {
+    try {
+      if (!document.documentElement) return;
+      if (!document.getElementById(STYLE_ID)) {
+        const style = document.createElement("style");
+        style.id = STYLE_ID;
+        style.textContent = `
+          #${OVERLAY_ID} {
+            position: fixed;
+            inset: 0;
+            pointer-events: none;
+            z-index: 2147483647;
+            border: 4px solid rgba(56, 189, 248, 0.95);
+            box-shadow:
+              inset 0 0 0 2px rgba(12, 74, 110, 0.85),
+              0 0 0 2px rgba(103, 232, 249, 0.35),
+              0 0 18px rgba(56, 189, 248, 0.55),
+              0 0 48px rgba(14, 165, 233, 0.35);
+            border-radius: 10px;
+            animation: jarvisAutomationPulse 1.6s ease-in-out infinite;
+          }
+          #${OVERLAY_ID}::before {
+            content: "JARVIS AUTOMATION";
+            position: absolute;
+            top: 10px;
+            right: 14px;
+            padding: 6px 12px;
+            border-radius: 999px;
+            background: rgba(8, 47, 73, 0.92);
+            border: 1px solid rgba(103, 232, 249, 0.9);
+            color: #d9faff;
+            font: 700 12px/1.2 "Segoe UI", sans-serif;
+            letter-spacing: 0.14em;
+            text-transform: uppercase;
+            box-shadow: 0 0 18px rgba(34, 211, 238, 0.45);
+          }
+          @keyframes jarvisAutomationPulse {
+            0%, 100% {
+              border-color: rgba(56, 189, 248, 0.92);
+              box-shadow:
+                inset 0 0 0 2px rgba(12, 74, 110, 0.8),
+                0 0 0 2px rgba(103, 232, 249, 0.25),
+                0 0 14px rgba(56, 189, 248, 0.35),
+                0 0 40px rgba(14, 165, 233, 0.2);
+            }
+            50% {
+              border-color: rgba(125, 211, 252, 0.98);
+              box-shadow:
+                inset 0 0 0 2px rgba(8, 47, 73, 0.9),
+                0 0 0 2px rgba(165, 243, 252, 0.4),
+                0 0 26px rgba(103, 232, 249, 0.65),
+                0 0 64px rgba(14, 165, 233, 0.35);
+            }
+          }
+        `;
+        document.documentElement.appendChild(style);
+      }
+      let overlay = document.getElementById(OVERLAY_ID);
+      if (!overlay) {
+        overlay = document.createElement("div");
+        overlay.id = OVERLAY_ID;
+        document.documentElement.appendChild(overlay);
+      } else if (!overlay.isConnected) {
+        document.documentElement.appendChild(overlay);
+      }
+    } catch (err) {
+      console.debug("Jarvis automation overlay failed", err);
+    }
+  };
+  ensureOverlay();
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", ensureOverlay, { once: true });
+  }
+  window.addEventListener("load", ensureOverlay, { once: true });
+  const observer = new MutationObserver(() => {
+    if (!document.getElementById(OVERLAY_ID)) {
+      ensureOverlay();
+    }
+  });
+  observer.observe(document.documentElement || document, { childList: true, subtree: true });
+})();
+"""
+
+
+def _coerce_bool(value: Any, default: bool = False) -> bool:
+    """Accept booleans from JSON, forms, or tool calls without breaking Playwright."""
+    if isinstance(value, bool):
+        return value
+    if value is None:
+        return default
+    if isinstance(value, str):
+        normalized = value.strip().lower()
+        if normalized in {"1", "true", "yes", "on"}:
+            return True
+        if normalized in {"0", "false", "no", "off", ""}:
+            return False
+    return bool(value)
 
 
 class BrowserError(Exception):
@@ -241,11 +350,54 @@ class BrowserService:
             except ImportError:
                 raise BrowserError("Playwright not installed. Run: pip install playwright && playwright install")
         return self._playwright
+
+    async def _launch_browser(self, playwright: Any, browser_type: str, headless: bool) -> Tuple[Any, Optional[str]]:
+        launch_args = ['--no-sandbox', '--disable-setuid-sandbox'] if headless else []
+
+        if browser_type == "chromium":
+            if not headless:
+                for channel in PREFERRED_BROWSER_CHANNELS:
+                    try:
+                        browser = await playwright.chromium.launch(
+                            channel=channel,
+                            headless=headless,
+                            args=launch_args,
+                        )
+                        return browser, channel
+                    except Exception as e:
+                        logger.info("Browser channel '%s' unavailable, falling back: %s", channel, e)
+
+            browser = await playwright.chromium.launch(
+                headless=headless,
+                args=launch_args,
+            )
+            return browser, None
+
+        if browser_type == "firefox":
+            return await playwright.firefox.launch(headless=headless), None
+        if browser_type == "webkit":
+            return await playwright.webkit.launch(headless=headless), None
+        raise BrowserError(f"Unknown browser type: {browser_type}")
+
+    async def _install_visual_indicator(self, context: Any, session_id: str, metadata: Optional[Dict[str, Any]], headless: bool) -> None:
+        if headless:
+            return
+        task_name = ((metadata or {}).get("task") or "browser").replace('"', '\\"')
+        session_label = session_id.replace('"', '\\"')
+        script = (
+            f"window.__jarvisAutomationTask={json.dumps(task_name)};"
+            f"window.__jarvisAutomationSession={json.dumps(session_label)};"
+            + AUTOMATION_INDICATOR_SCRIPT
+        )
+        try:
+            await context.add_init_script(script=script)
+        except Exception as e:
+            logger.debug("Failed to attach Jarvis automation indicator: %s", e)
     
     async def create_session(
         self,
         browser_type: str = "chromium",
-        headless: bool = True,
+        headless: bool = False,
         user_agent: Optional[str] = None,
         viewport: Optional[Dict[str, int]] = None,
         cookies: Optional[List[Dict]] = None,
@@ -273,20 +425,9 @@ class BrowserService:
                 )
         
         try:
+            headless = _coerce_bool(headless, default=False)
             playwright = await self._get_playwright()
-            
-            # Launch browser
-            if browser_type == "chromium":
-                browser = await playwright.chromium.launch(
-                    headless=headless,
-                    args=['--no-sandbox', '--disable-setuid-sandbox'] if headless else []
-                )
-            elif browser_type == "firefox":
-                browser = await playwright.firefox.launch(headless=headless)
-            elif browser_type == "webkit":
-                browser = await playwright.webkit.launch(headless=headless)
-            else:
-                raise BrowserError(f"Unknown browser type: {browser_type}")
+            browser, browser_channel = await self._launch_browser(playwright, browser_type, headless)
             
             # Create context with options
             context_options = {}
@@ -299,6 +440,7 @@ class BrowserService:
             context_options["accept_downloads"] = True
             
             context = await browser.new_context(**context_options)
+            session_metadata = dict(metadata or {})
             
             # Inject cookies if provided
             if cookies:
@@ -315,6 +457,10 @@ class BrowserService:
             
             # Generate session ID
             session_id = self._generate_session_id()
+            if browser_channel:
+                session_metadata["browser_channel"] = browser_channel
+            if not headless:
+                await self._install_visual_indicator(context, session_id, session_metadata, headless=headless)
             
             session = BrowserSession(
                 id=session_id,
@@ -322,7 +468,7 @@ class BrowserService:
                 headless=headless,
                 created_at=datetime.now(timezone.utc),
                 last_activity=datetime.now(timezone.utc),
-                metadata=metadata or {},
+                metadata=session_metadata,
                 playwright=playwright,
                 browser=browser,
                 context=context,
@@ -332,11 +478,36 @@ class BrowserService:
             with self._session_lock:
                 self._sessions[session_id] = session
             
-            logger.info(f"Created browser session: {session_id} ({browser_type}, headless={headless})")
+            channel_suffix = f", channel={browser_channel}" if browser_channel else ""
+            logger.info(f"Created browser session: {session_id} ({browser_type}, headless={headless}{channel_suffix})")
+            write_browser_debug_event(
+                "session_created",
+                component="browser_service",
+                session_id=session_id,
+                url=(metadata or {}).get("url"),
+                details={
+                    "browser_type": browser_type,
+                    "headless": headless,
+                    "browser_channel": browser_channel,
+                    "metadata": session_metadata,
+                },
+            )
             return session
             
         except Exception as e:
             logger.error(f"Failed to create browser session: {e}")
+            write_browser_debug_event(
+                "session_create_failed",
+                component="browser_service",
+                url=(metadata or {}).get("url"),
+                details={
+                    "browser_type": browser_type,
+                    "headless": headless,
+                    "browser_channel": locals().get("browser_channel"),
+                    "metadata": metadata or {},
+                    "error": str(e),
+                },
+            )
             raise BrowserError(f"Failed to create browser session: {e}")
     
     async def get_session(self, session_id: str) -> Optional[BrowserSession]:
@@ -364,10 +535,24 @@ class BrowserService:
                 await session.browser.close()
             
             logger.info(f"Closed browser session: {session_id}")
+            write_browser_debug_event(
+                "session_closed",
+                component="browser_service",
+                session_id=session_id,
+                url=session.metadata.get("url"),
+                details={"metadata": session.metadata},
+            )
             return True
             
         except Exception as e:
             logger.error(f"Error closing session {session_id}: {e}")
+            write_browser_debug_event(
+                "session_close_failed",
+                component="browser_service",
+                session_id=session_id,
+                url=session.metadata.get("url"),
+                details={"metadata": session.metadata, "error": str(e)},
+            )
             return False
     
     async def navigate(
@@ -392,6 +577,13 @@ class BrowserService:
         # Safety check
         safe, error = self._safety_checker.check_url(url)
         if not safe:
+            write_browser_debug_event(
+                "navigate_blocked",
+                component="browser_service",
+                session_id=session_id,
+                url=url,
+                details={"reason": error},
+            )
             raise BrowserSecurityError(error)
         
         session = await self.get_session(session_id)
@@ -418,9 +610,33 @@ class BrowserService:
                 "session_id": session_id
             }
 
+            write_browser_debug_event(
+                "navigate_succeeded",
+                component="browser_service",
+                session_id=session_id,
+                url=page.url,
+                details={
+                    "wait_until": wait_until,
+                    "timeout": timeout,
+                    "status": result["status"],
+                    "title": result["title"],
+                },
+            )
+
             return result
 
         except Exception as e:
+            write_browser_debug_event(
+                "navigate_failed",
+                component="browser_service",
+                session_id=session_id,
+                url=url,
+                details={
+                    "wait_until": wait_until,
+                    "timeout": timeout,
+                    "error": str(e),
+                },
+            )
             raise BrowserError(f"Navigation failed: {e}")
         finally:
             if page:
@@ -477,9 +693,32 @@ class BrowserService:
             session.touch()
             
             logger.info(f"Screenshot saved: {output_path}")
+            write_browser_debug_event(
+                "screenshot_succeeded",
+                component="browser_service",
+                session_id=session_id,
+                url=url,
+                details={
+                    "output_path": output_path,
+                    "full_page": full_page,
+                    "selector": selector,
+                },
+            )
             return output_path
             
         except Exception as e:
+            write_browser_debug_event(
+                "screenshot_failed",
+                component="browser_service",
+                session_id=session_id,
+                url=url,
+                details={
+                    "output_path": output_path,
+                    "full_page": full_page,
+                    "selector": selector,
+                    "error": str(e),
+                },
+            )
             raise BrowserError(f"Screenshot failed: {e}")
         finally:
             if page:
@@ -562,10 +801,30 @@ class BrowserService:
                 raise BrowserError(f"Unknown extract_type: {extract_type}")
             
             session.touch()
-            
+            write_browser_debug_event(
+                "extract_succeeded",
+                component="browser_service",
+                session_id=session_id,
+                url=page.url,
+                details={
+                    "extract_type": extract_type,
+                    "selector": selector,
+                },
+            )
             return result
             
         except Exception as e:
+            write_browser_debug_event(
+                "extract_failed",
+                component="browser_service",
+                session_id=session_id,
+                url=url,
+                details={
+                    "extract_type": extract_type,
+                    "selector": selector,
+                    "error": str(e),
+                },
+            )
             raise BrowserError(f"Content extraction failed: {e}")
         finally:
             if page:
@@ -628,6 +887,13 @@ class BrowserService:
             
             if download_path:
                 logger.info(f"Downloaded: {download_path}")
+                write_browser_debug_event(
+                    "download_succeeded",
+                    component="browser_service",
+                    session_id=session_id,
+                    url=url,
+                    details={"download_path": download_path, "mode": "native"},
+                )
                 return download_path
 
             # Fallback: some URLs return file content without triggering browser download events.
@@ -647,9 +913,23 @@ class BrowserService:
                 f.write(content)
 
             logger.info(f"Downloaded via request fallback: {download_path}")
+            write_browser_debug_event(
+                "download_succeeded",
+                component="browser_service",
+                session_id=session_id,
+                url=url,
+                details={"download_path": download_path, "mode": "request_fallback"},
+            )
             return download_path
             
         except Exception as e:
+            write_browser_debug_event(
+                "download_failed",
+                component="browser_service",
+                session_id=session_id,
+                url=url,
+                details={"filename": filename, "error": str(e)},
+            )
             raise BrowserError(f"Download failed: {e}")
         finally:
             if page:
@@ -685,44 +965,54 @@ class BrowserService:
             await self.close_session(sid)
         
         logger.info("All browser sessions closed")
-    
-    def shutdown(self):
-        """Shutdown browser service."""
+
+    async def shutdown_async(self):
+        """Async shutdown path for use inside an active event loop."""
         logger.info("Shutting down BrowserService...")
         self._shutdown_event.set()
-        
-        if self._cleanup_thread:
-            self._cleanup_thread.join(timeout=5)
-        
-        # Close all sessions on their owning loops
-        with self._session_lock:
-            session_targets = [(sid, session.loop) for sid, session in self._sessions.items()]
-        for sid, loop in session_targets:
-            try:
-                if loop and not loop.is_closed():
-                    fut = asyncio.run_coroutine_threadsafe(self.close_session(sid), loop)
-                    fut.result(timeout=15)
-                else:
-                    with self._session_lock:
-                        self._sessions.pop(sid, None)
-            except Exception as e:
-                logger.error(f"Failed to close session during shutdown {sid}: {e}")
-        
-        # Stop playwright
+
+        if self._cleanup_thread and self._cleanup_thread.is_alive():
+            self._cleanup_thread.join(timeout=2)
+        self._cleanup_thread = None
+
+        try:
+            await self.close_all_sessions()
+        except Exception as e:
+            logger.error(f"Failed to close browser sessions during async shutdown: {e}")
+
         if self._playwright:
             try:
-                if self._playwright_loop and not self._playwright_loop.is_closed():
-                    stop_fut = asyncio.run_coroutine_threadsafe(
-                        self._playwright.stop(),
-                        self._playwright_loop,
-                    )
-                    stop_fut.result(timeout=15)
+                await self._playwright.stop()
             except Exception as e:
                 logger.error(f"Failed to stop playwright cleanly: {e}")
             finally:
                 self._playwright = None
                 self._playwright_loop = None
-        
+
+        logger.info("BrowserService shutdown complete")
+    
+    def shutdown(self):
+        """Shutdown browser service."""
+        target_loop = self._playwright_loop
+        if target_loop and not target_loop.is_closed():
+            try:
+                fut = asyncio.run_coroutine_threadsafe(self.shutdown_async(), target_loop)
+                fut.result(timeout=20)
+                return
+            except (RuntimeError, concurrent.futures.TimeoutError) as e:
+                logger.error(f"BrowserService async shutdown fallback triggered: {e}")
+            except Exception as e:
+                logger.error(f"BrowserService shutdown error: {e}")
+
+        logger.info("Shutting down BrowserService...")
+        self._shutdown_event.set()
+        if self._cleanup_thread and self._cleanup_thread.is_alive():
+            self._cleanup_thread.join(timeout=2)
+        self._cleanup_thread = None
+        with self._session_lock:
+            self._sessions.clear()
+        self._playwright = None
+        self._playwright_loop = None
         logger.info("BrowserService shutdown complete")
     
     def _generate_session_id(self) -> str:

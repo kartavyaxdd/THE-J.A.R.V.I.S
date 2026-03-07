@@ -125,11 +125,7 @@ fun AuthScreen(viewModel: AuthViewModel) {
                 shape = RoundedCornerShape(12.dp)
             ) {
                 if (authState.isLoading) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(24.dp),
-                        color = TextPrimary,
-                        strokeWidth = 2.dp
-                    )
+                    Text("Unlocking")
                 } else {
                     Icon(
                         imageVector = Icons.Default.Lock,

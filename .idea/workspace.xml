@@ -1,0 +1,92 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project version="4">
+  <component name="AutoImportSettings">
+    <option name="autoReloadType" value="NONE" />
+  </component>
+  <component name="ChangeListManager">
+    <list default="true" id="6d0d200a-0096-47cf-b951-5f0cd55291c8" name="Changes" comment="">
+      <change beforePath="$PROJECT_DIR$/android-jarvis-client/.gradle/8.4/checksums/checksums.lock" beforeDir="false" afterPath="$PROJECT_DIR$/android-jarvis-client/.gradle/8.4/checksums/checksums.lock" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/android-jarvis-client/.gradle/8.4/dependencies-accessors/dependencies-accessors.lock" beforeDir="false" afterPath="$PROJECT_DIR$/android-jarvis-client/.gradle/8.4/dependencies-accessors/dependencies-accessors.lock" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/android-jarvis-client/.gradle/8.4/executionHistory/executionHistory.bin" beforeDir="false" afterPath="$PROJECT_DIR$/android-jarvis-client/.gradle/8.4/executionHistory/executionHistory.bin" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/android-jarvis-client/.gradle/8.4/executionHistory/executionHistory.lock" beforeDir="false" afterPath="$PROJECT_DIR$/android-jarvis-client/.gradle/8.4/executionHistory/executionHistory.lock" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/android-jarvis-client/.gradle/8.4/fileHashes/fileHashes.bin" beforeDir="false" afterPath="$PROJECT_DIR$/android-jarvis-client/.gradle/8.4/fileHashes/fileHashes.bin" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/android-jarvis-client/.gradle/8.4/fileHashes/fileHashes.lock" beforeDir="false" afterPath="$PROJECT_DIR$/android-jarvis-client/.gradle/8.4/fileHashes/fileHashes.lock" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/android-jarvis-client/.gradle/8.4/fileHashes/resourceHashesCache.bin" beforeDir="false" afterPath="$PROJECT_DIR$/android-jarvis-client/.gradle/8.4/fileHashes/resourceHashesCache.bin" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/android-jarvis-client/.gradle/buildOutputCleanup/buildOutputCleanup.lock" beforeDir="false" afterPath="$PROJECT_DIR$/android-jarvis-client/.gradle/buildOutputCleanup/buildOutputCleanup.lock" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/android-jarvis-client/.gradle/buildOutputCleanup/outputFiles.bin" beforeDir="false" afterPath="$PROJECT_DIR$/android-jarvis-client/.gradle/buildOutputCleanup/outputFiles.bin" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/android-jarvis-client/.gradle/file-system.probe" beforeDir="false" afterPath="$PROJECT_DIR$/android-jarvis-client/.gradle/file-system.probe" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/android-jarvis-client/app/build.gradle.kts" beforeDir="false" afterPath="$PROJECT_DIR$/android-jarvis-client/app/build.gradle.kts" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/android-jarvis-client/app/src/main/java/com/jarvis/client/data/api/AuthInterceptor.kt" beforeDir="false" afterPath="$PROJECT_DIR$/android-jarvis-client/app/src/main/java/com/jarvis/client/data/api/AuthInterceptor.kt" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/android-jarvis-client/app/src/main/java/com/jarvis/client/data/api/WebSocketManager.kt" beforeDir="false" afterPath="$PROJECT_DIR$/android-jarvis-client/app/src/main/java/com/jarvis/client/data/api/WebSocketManager.kt" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/android-jarvis-client/app/src/main/java/com/jarvis/client/data/local/PreferencesManager.kt" beforeDir="false" afterPath="$PROJECT_DIR$/android-jarvis-client/app/src/main/java/com/jarvis/client/data/local/PreferencesManager.kt" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/android-jarvis-client/app/src/main/java/com/jarvis/client/di/AppModule.kt" beforeDir="false" afterPath="$PROJECT_DIR$/android-jarvis-client/app/src/main/java/com/jarvis/client/di/AppModule.kt" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/android-jarvis-client/app/src/main/java/com/jarvis/client/service/VoiceService.kt" beforeDir="false" afterPath="$PROJECT_DIR$/android-jarvis-client/app/src/main/java/com/jarvis/client/service/VoiceService.kt" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/android-jarvis-client/app/src/main/java/com/jarvis/client/ui/screens/ActivityScreen.kt" beforeDir="false" afterPath="$PROJECT_DIR$/android-jarvis-client/app/src/main/java/com/jarvis/client/ui/screens/ActivityScreen.kt" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/android-jarvis-client/app/src/main/java/com/jarvis/client/ui/screens/ChatScreen.kt" beforeDir="false" afterPath="$PROJECT_DIR$/android-jarvis-client/app/src/main/java/com/jarvis/client/ui/screens/ChatScreen.kt" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/android-jarvis-client/app/src/main/java/com/jarvis/client/ui/screens/SettingsScreen.kt" beforeDir="false" afterPath="$PROJECT_DIR$/android-jarvis-client/app/src/main/java/com/jarvis/client/ui/screens/SettingsScreen.kt" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/android-jarvis-client/app/src/main/java/com/jarvis/client/ui/screens/VoiceScreen.kt" beforeDir="false" afterPath="$PROJECT_DIR$/android-jarvis-client/app/src/main/java/com/jarvis/client/ui/screens/VoiceScreen.kt" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/android-jarvis-client/app/src/main/java/com/jarvis/client/ui/viewmodel/ActivityViewModel.kt" beforeDir="false" afterPath="$PROJECT_DIR$/android-jarvis-client/app/src/main/java/com/jarvis/client/ui/viewmodel/ActivityViewModel.kt" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/android-jarvis-client/app/src/main/java/com/jarvis/client/ui/viewmodel/AuthViewModel.kt" beforeDir="false" afterPath="$PROJECT_DIR$/android-jarvis-client/app/src/main/java/com/jarvis/client/ui/viewmodel/AuthViewModel.kt" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/android-jarvis-client/app/src/main/java/com/jarvis/client/ui/viewmodel/ChatViewModel.kt" beforeDir="false" afterPath="$PROJECT_DIR$/android-jarvis-client/app/src/main/java/com/jarvis/client/ui/viewmodel/ChatViewModel.kt" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/android-jarvis-client/app/src/main/java/com/jarvis/client/ui/viewmodel/SettingsViewModel.kt" beforeDir="false" afterPath="$PROJECT_DIR$/android-jarvis-client/app/src/main/java/com/jarvis/client/ui/viewmodel/SettingsViewModel.kt" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/android-jarvis-client/app/src/main/java/com/jarvis/client/ui/viewmodel/VoiceViewModel.kt" beforeDir="false" afterPath="$PROJECT_DIR$/android-jarvis-client/app/src/main/java/com/jarvis/client/ui/viewmodel/VoiceViewModel.kt" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/android-jarvis-client/local.properties" beforeDir="false" afterPath="$PROJECT_DIR$/android-jarvis-client/local.properties" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/app/main.py" beforeDir="false" afterPath="$PROJECT_DIR$/app/main.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/app/models.py" beforeDir="false" afterPath="$PROJECT_DIR$/app/models.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/app/services/browser_agent_service.py" beforeDir="false" afterPath="$PROJECT_DIR$/app/services/browser_agent_service.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/app/services/browser_automation_service.py" beforeDir="false" afterPath="$PROJECT_DIR$/app/services/browser_automation_service.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/app/services/browser_service.py" beforeDir="false" afterPath="$PROJECT_DIR$/app/services/browser_service.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/app/services/telegram_bot_service.py" beforeDir="false" afterPath="$PROJECT_DIR$/app/services/telegram_bot_service.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/app/services/telegram_service.py" beforeDir="false" afterPath="$PROJECT_DIR$/app/services/telegram_service.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/app/services/trigger_engine.py" beforeDir="false" afterPath="$PROJECT_DIR$/app/services/trigger_engine.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/app/tools/browser_tools.py" beforeDir="false" afterPath="$PROJECT_DIR$/app/tools/browser_tools.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/app/tools/browser_tools_fixed.py" beforeDir="false" afterPath="$PROJECT_DIR$/app/tools/browser_tools_fixed.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/new frontend/package-lock.json" beforeDir="false" afterPath="$PROJECT_DIR$/new frontend/package-lock.json" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/new frontend/package.json" beforeDir="false" afterPath="$PROJECT_DIR$/new frontend/package.json" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/new frontend/src/app/pages/Workflows.tsx" beforeDir="false" afterPath="$PROJECT_DIR$/new frontend/src/app/pages/Workflows.tsx" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/new frontend/src/app/routes.tsx" beforeDir="false" afterPath="$PROJECT_DIR$/new frontend/src/app/routes.tsx" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/new frontend/src/lib/api.ts" beforeDir="false" afterPath="$PROJECT_DIR$/new frontend/src/lib/api.ts" afterDir="false" />
+    </list>
+    <option name="SHOW_DIALOG" value="false" />
+    <option name="HIGHLIGHT_CONFLICTS" value="true" />
+    <option name="HIGHLIGHT_NON_ACTIVE_CHANGELIST" value="false" />
+    <option name="LAST_RESOLUTION" value="IGNORE" />
+  </component>
+  <component name="ClangdSettings">
+    <option name="formatViaClangd" value="false" />
+  </component>
+  <component name="Git.Settings">
+    <option name="RECENT_GIT_ROOT_PATH" value="$PROJECT_DIR$" />
+  </component>
+  <component name="ProjectColorInfo"><![CDATA[{
+  "associatedIndex": 1
+}]]></component>
+  <component name="ProjectId" id="3Ad5HgViH6WtYHHPex4CbRuo7RQ" />
+  <component name="ProjectViewState">
+    <option name="hideEmptyMiddlePackages" value="true" />
+    <option name="showLibraryContents" value="true" />
+  </component>
+  <component name="PropertiesComponent"><![CDATA[{
+  "keyToString": {
+    "ModuleVcsDetector.initialDetectionPerformed": "true",
+    "RunOnceActivity.ShowReadmeOnStart": "true",
+    "RunOnceActivity.cidr.known.project.marker": "true",
+    "RunOnceActivity.git.unshallow": "true",
+    "RunOnceActivity.readMode.enableVisualFormatting": "true",
+    "cf.first.check.clang-format": "false",
+    "cidr.known.project.marker": "true",
+    "git-widget-placeholder": "main",
+    "settings.editor.selected.configurable": "preferences.lookFeel"
+  }
+}]]></component>
+  <component name="TaskManager">
+    <task active="true" id="Default" summary="Default task">
+      <changelist id="6d0d200a-0096-47cf-b951-5f0cd55291c8" name="Changes" comment="" />
+      <created>1772909524110</created>
+      <option name="number" value="Default" />
+      <option name="presentableId" value="Default" />
+      <updated>1772909524110</updated>
+    </task>
+    <servers />
+  </component>
+</project>

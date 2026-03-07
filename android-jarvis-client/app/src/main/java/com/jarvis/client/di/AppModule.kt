@@ -3,15 +3,17 @@ package com.jarvis.client.di
 import android.content.Context
 import androidx.room.Room
 import com.jarvis.client.BuildConfig
+import com.jarvis.client.data.api.BaseUrlInterceptor
 import com.jarvis.client.data.api.AuthInterceptor
 import com.jarvis.client.data.api.JarvisApiService
-import com.jarvis.client.data.api.WebSocketManager
 import com.jarvis.client.data.local.*
 import dagger.Module
 import dagger.Provides
 import dagger.hilt.InstallIn
 import dagger.hilt.android.qualifiers.ApplicationContext
 import dagger.hilt.components.SingletonComponent
+import com.google.gson.FieldNamingPolicy
+import com.google.gson.GsonBuilder
 import okhttp3.OkHttpClient
 import okhttp3.logging.HttpLoggingInterceptor
 import retrofit2.Retrofit
@@ -25,8 +27,12 @@ object AppModule {
     
     @Provides
     @Singleton
-    fun provideOkHttpClient(authInterceptor: AuthInterceptor): OkHttpClient {
+    fun provideOkHttpClient(
+        baseUrlInterceptor: BaseUrlInterceptor,
+        authInterceptor: AuthInterceptor
+    ): OkHttpClient {
         return OkHttpClient.Builder()
+            .addInterceptor(baseUrlInterceptor)
             .addInterceptor(authInterceptor)
             .addInterceptor(HttpLoggingInterceptor().apply {
                 level = if (BuildConfig.DEBUG) {
@@ -44,10 +50,14 @@ object AppModule {
     @Provides
     @Singleton
     fun provideRetrofit(okHttpClient: OkHttpClient): Retrofit {
+        val gson = GsonBuilder()
+            .setFieldNamingPolicy(FieldNamingPolicy.LOWER_CASE_WITH_UNDERSCORES)
+            .create()
+
         return Retrofit.Builder()
             .baseUrl(BuildConfig.BASE_URL + "/")
             .client(okHttpClient)
-            .addConverterFactory(GsonConverterFactory.create())
+            .addConverterFactory(GsonConverterFactory.create(gson))
             .build()
     }
     
@@ -83,11 +93,5 @@ object AppModule {
     @Singleton
     fun provideFinanceLogDao(database: JarvisDatabase): FinanceLogDao {
         return database.financeLogDao()
-    }
-    
-    @Provides
-    @Singleton
-    fun provideWebSocketManager(): WebSocketManager {
-        return WebSocketManager()
     }
 }

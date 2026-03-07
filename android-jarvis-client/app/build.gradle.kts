@@ -1,9 +1,25 @@
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
     id("com.google.dagger.hilt.android")
     id("org.jetbrains.kotlin.plugin.serialization")
     kotlin("kapt")
+}
+
+val localProperties = Properties().apply {
+    val localFile = rootProject.file("local.properties")
+    if (localFile.exists()) {
+        localFile.inputStream().use(::load)
+    }
+}
+
+fun configValue(propertyName: String, envName: String, defaultValue: String): String {
+    return (findProperty(propertyName) as String?)
+        ?: localProperties.getProperty(propertyName)
+        ?: System.getenv(envName)
+        ?: defaultValue
 }
 
 android {
@@ -23,8 +39,16 @@ android {
             useSupportLibrary = true
         }
 
-        buildConfigField("String", "BASE_URL", "\"https://b2be-2401-4900-88d7-b2a3-6527-a046-3c15-e9f1.ngrok-free.app\"")
-        buildConfigField("String", "PORCUPINE_ACCESS_KEY", "\"OYWInG90a1ThZTj2zAb1vstJfufEzWhpabWet/XMYacfvaNVRSw95w==\"")
+        buildConfigField(
+            "String",
+            "BASE_URL",
+            "\"${configValue("jarvisBaseUrl", "JARVIS_BASE_URL", "http://10.0.2.2:8000")}\""
+        )
+        buildConfigField(
+            "String",
+            "PORCUPINE_ACCESS_KEY",
+            "\"${configValue("porcupineAccessKey", "PORCUPINE_ACCESS_KEY", "")}\""
+        )
     }
 
     buildTypes {

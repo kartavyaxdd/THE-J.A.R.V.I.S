@@ -278,7 +278,7 @@ fun SettingsScreen(
     
     // URL Dialog
     if (showUrlDialog) {
-        var url by remember { mutableStateOf(uiState.baseUrl) }
+        var url by remember(uiState.baseUrl) { mutableStateOf(uiState.baseUrl) }
         
         AlertDialog(
             onDismissRequest = { showUrlDialog = false },

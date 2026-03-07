@@ -7,7 +7,6 @@ import com.jarvis.client.data.local.PreferencesManager
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
-import java.util.UUID
 import javax.inject.Inject
 
 data class SettingsUiState(
@@ -50,10 +49,7 @@ class SettingsViewModel @Inject constructor(
             }
             launch {
                 preferencesManager.deviceId.collect { id ->
-                    val deviceId = id ?: UUID.randomUUID().toString().also { newId ->
-                        preferencesManager.setDeviceId(newId)
-                    }
-                    _uiState.update { it.copy(deviceId = deviceId) }
+                    _uiState.update { it.copy(deviceId = id) }
                 }
             }
         }
@@ -86,6 +82,7 @@ class SettingsViewModel @Inject constructor(
     fun logout() {
         viewModelScope.launch {
             preferencesManager.setAuthToken(null)
+            preferencesManager.setCrossDeviceToken(null)
             preferencesManager.setPinHash(null)
             preferencesManager.setAuthenticated(false)
             preferencesManager.setSessionId(null)

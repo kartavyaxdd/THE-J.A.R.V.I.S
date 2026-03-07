@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from "react";
+import { useNavigate } from "react-router";
 import { motion, AnimatePresence } from "motion/react";
 import { GlassCard } from "../components/GlassCard";
 import {
@@ -28,6 +29,9 @@ import {
   RefreshCw,
   Eye,
   Pause,
+  LayoutGrid,
+  Brain,
+  Sparkles,
 } from "lucide-react";
 import * as api from "@/lib/api";
 
@@ -182,6 +186,13 @@ function WorkflowCard({ workflow, onExecute, onEdit, onDelete, onViewExecutions 
                 <Play className="w-4 h-4" />
               </button>
               <button
+                onClick={() => navigate(`/workflows/builder/${workflow.id}`)}
+                className="p-2 rounded-lg hover:bg-cyan-500/10 text-white/60 hover:text-cyan-400 transition-colors"
+                title="Visual Builder"
+              >
+                <LayoutGrid className="w-4 h-4" />
+              </button>
+              <button
                 onClick={() => onEdit(workflow)}
                 className="p-2 rounded-lg hover:bg-white/[0.06] text-white/60 hover:text-blue-400 transition-colors"
                 title="Edit"
@@ -280,6 +291,7 @@ interface Execution {
 }
 
 export function Workflows() {
+  const navigate = useNavigate();
   const [workflows, setWorkflows] = useState<api.Workflow[]>([]);
   const [loading, setLoading] = useState(true);
   const [showForm, setShowForm] = useState(false);
@@ -294,6 +306,9 @@ export function Workflows() {
     enabled: true,
     tags: "",
   });
+  const [showNLDialog, setShowNLDialog] = useState(false);
+  const [nlDescription, setNlDescription] = useState("");
+  const [nlLoading, setNlLoading] = useState(false);
 
   useEffect(() => {
     loadWorkflows();
@@ -384,6 +399,25 @@ export function Workflows() {
     }
   };
 
+  const handleNLSubmit = async () => {
+    if (!nlDescription.trim()) return;
+    setNlLoading(true);
+    try {
+      const result = await api.workflows.createFromNL(nlDescription);
+      setShowNLDialog(false);
+      setNlDescription("");
+      loadWorkflows();
+      // Navigate to visual builder with the new workflow
+      if (result.workflow_id) {
+        navigate(`/workflows/builder/${result.workflow_id}`);
+      }
+    } catch (error) {
+      console.error("Failed to create workflow from NL:", error);
+    } finally {
+      setNlLoading(false);
+    }
+  };
+
   const openNewForm = () => {
     setEditingWorkflow(null);
     setFormData({ name: "", description: "", enabled: true, tags: "" });
@@ -403,13 +437,29 @@ export function Workflows() {
             Automate multi-step tasks with sequential workflows
           </p>
         </div>
-        <button
-          onClick={openNewForm}
-          className="flex items-center gap-2 px-4 py-2 bg-gradient-to-r from-[#7C6AEF] to-[#6B5AE8] hover:from-[#6B5AE8] hover:to-[#5A4BD8] text-white text-sm rounded-lg transition-all shadow-lg shadow-[#7C6AEF]/20"
-        >
-          <Plus className="w-4 h-4" />
-          New Workflow
-        </button>
+        <div className="flex items-center gap-2">
+          <button
+            onClick={() => navigate("/workflows/builder")}
+            className="flex items-center gap-2 px-4 py-2 bg-gradient-to-r from-cyan-500 to-cyan-600 hover:from-cyan-600 hover:to-cyan-700 text-black text-sm rounded-lg transition-all shadow-lg shadow-cyan-500/20"
+          >
+            <LayoutGrid className="w-4 h-4" />
+            Visual Builder
+          </button>
+          <button
+            onClick={() => setShowNLDialog(true)}
+            className="flex items-center gap-2 px-4 py-2 bg-gradient-to-r from-[#7C6AEF] to-[#6B5AE8] hover:from-[#6B5AE8] hover:to-[#5A4BD8] text-white text-sm rounded-lg transition-all shadow-lg shadow-[#7C6AEF]/20"
+          >
+            <Sparkles className="w-4 h-4" />
+            AI Create
+          </button>
+          <button
+            onClick={openNewForm}
+            className="flex items-center gap-2 px-4 py-2 bg-white/[0.06] hover:bg-white/[0.1] text-white/80 text-sm rounded-lg transition-colors border border-white/[0.06]"
+          >
+            <Plus className="w-4 h-4" />
+            New Workflow
+          </button>
+        </div>
       </div>
 
       <div className="grid grid-cols-4 gap-4 mb-6">
@@ -665,6 +715,88 @@ export function Workflows() {
                     ))}
                   </div>
                 )}
+              </div>
+            </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      {/* AI Create Dialog */}
+      <AnimatePresence>
+        {showNLDialog && (
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            className="fixed inset-0 bg-black/60 backdrop-blur-sm flex items-center justify-center z-50 p-4"
+            onClick={() => setShowNLDialog(false)}
+          >
+            <motion.div
+              initial={{ scale: 0.95, opacity: 0 }}
+              animate={{ scale: 1, opacity: 1 }}
+              exit={{ scale: 0.95, opacity: 0 }}
+              className="w-full max-w-lg bg-[#0A0A0F] border border-white/[0.06] rounded-xl shadow-2xl"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="flex items-center justify-between p-4 border-b border-white/[0.06]">
+                <div className="flex items-center gap-3">
+                  <div className="p-2 rounded-lg bg-gradient-to-r from-[#7C6AEF]/20 to-[#7C6AEF]/5">
+                    <Sparkles className="w-5 h-5 text-[#7C6AEF]" />
+                  </div>
+                  <div>
+                    <h2 className="text-lg font-medium text-white">AI Workflow Builder</h2>
+                    <p className="text-xs text-white/50">Describe what you want in plain English</p>
+                  </div>
+                </div>
+                <button
+                  onClick={() => setShowNLDialog(false)}
+                  className="p-1 rounded hover:bg-white/[0.06] text-white/60"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+              <div className="p-4 space-y-4">
+                <div>
+                  <textarea
+                    value={nlDescription}
+                    onChange={(e) => setNlDescription(e.target.value)}
+                    className="w-full h-32 bg-white/[0.03] border border-white/[0.06] rounded-lg px-4 py-3 text-sm text-white placeholder-white/30 focus:outline-none focus:border-[#7C6AEF]/50 resize-none"
+                    placeholder="Example: Create a workflow that checks my email every morning at 8am, summarizes important emails using AI, and sends me a notification with the summary..."
+                    autoFocus
+                  />
+                </div>
+                <div className="flex items-center gap-2 p-3 rounded-lg bg-cyan-500/5 border border-cyan-500/10">
+                  <Brain className="w-4 h-4 text-cyan-400" />
+                  <span className="text-xs text-cyan-300/70">
+                    AI will analyze your request and build the workflow automatically
+                  </span>
+                </div>
+                <div className="flex gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setShowNLDialog(false)}
+                    className="flex-1 px-4 py-2.5 bg-white/[0.06] hover:bg-white/[0.1] text-white/80 text-sm rounded-lg transition-colors"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    onClick={handleNLSubmit}
+                    disabled={nlLoading || nlDescription.trim().length < 10}
+                    className="flex-1 flex items-center justify-center gap-2 px-4 py-2.5 bg-gradient-to-r from-[#7C6AEF] to-[#6B5AE8] hover:from-[#6B5AE8] hover:to-[#5A4BD8] text-white text-sm rounded-lg transition-all disabled:opacity-50 disabled:cursor-not-allowed"
+                  >
+                    {nlLoading ? (
+                      <>
+                        <RefreshCw className="w-4 h-4 animate-spin" />
+                        Creating...
+                      </>
+                    ) : (
+                      <>
+                        <Sparkles className="w-4 h-4" />
+                        Create Workflow
+                      </>
+                    )}
+                  </button>
+                </div>
               </div>
             </motion.div>
           </motion.div>

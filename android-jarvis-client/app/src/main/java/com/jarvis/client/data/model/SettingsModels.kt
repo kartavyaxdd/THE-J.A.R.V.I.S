@@ -25,12 +25,13 @@ data class SettingSchema(
 
 @Serializable
 data class ChatSession(
-    val id: String,
-    @SerialName("device_id") val deviceId: String,
-    @SerialName("device_name") val deviceName: String,
-    @SerialName("last_message_at") val lastMessageAt: String,
-    @SerialName("message_count") val messageCount: Int,
-    val preview: String
+    @SerialName("session_id") val sessionId: String,
+    val deviceId: String,
+    val deviceName: String,
+    val preview: String = "",
+    val messageCount: Int = 0,
+    val modified: Double = 0.0,
+    val createdAt: Double = 0.0
 )
 
 @Serializable
@@ -56,8 +57,31 @@ data class VoiceStatusResponse(
 
 @Serializable
 data class UsageStats(
-    @SerialName("session_tokens") val sessionTokens: Long,
-    @SerialName("lifetime_tokens") val lifetimeTokens: Long,
-    @SerialName("session_cost") val sessionCost: Double,
-    @SerialName("lifetime_cost") val lifetimeCost: Double
+    val session: UsageBucket = UsageBucket(),
+    val daily: UsageBucket = UsageBucket(),
+    @SerialName("all_time") val allTime: UsageBucket? = null,
+    val lifetime: UsageBucket = UsageBucket()
+) {
+    val sessionTokens: Long
+        get() = session.totalTokens
+
+    val lifetimeTokens: Long
+        get() = (allTime ?: lifetime).totalTokens
+
+    val sessionCost: Double
+        get() = session.costUsd
+
+    val lifetimeCost: Double
+        get() = (allTime ?: lifetime).costUsd
+}
+
+@Serializable
+data class UsageBucket(
+    val tokens: Long = 0,
+    val requests: Int = 0,
+    @SerialName("prompt_tokens") val promptTokens: Long = 0,
+    @SerialName("completion_tokens") val completionTokens: Long = 0,
+    @SerialName("total_tokens") val totalTokens: Long = 0,
+    val cost: Double = 0.0,
+    @SerialName("cost_usd") val costUsd: Double = 0.0
 )

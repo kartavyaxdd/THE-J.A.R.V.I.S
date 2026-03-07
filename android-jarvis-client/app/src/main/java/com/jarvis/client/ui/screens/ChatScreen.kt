@@ -1,9 +1,12 @@
 package com.jarvis.client.ui.screens
 
+import android.content.Intent
+import android.net.Uri
 import androidx.compose.animation.*
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
@@ -15,6 +18,7 @@ import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -27,7 +31,6 @@ import com.jarvis.client.ui.components.MarkdownText
 import com.jarvis.client.ui.theme.*
 import com.jarvis.client.ui.viewmodel.ChatMessage
 import com.jarvis.client.ui.viewmodel.ChatViewModel
-import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -36,7 +39,7 @@ fun ChatScreen(
 ) {
     val uiState by viewModel.uiState.collectAsState()
     val listState = rememberLazyListState()
-    val scope = rememberCoroutineScope()
+    val context = LocalContext.current
     var inputText by remember { mutableStateOf(uiState.draftMessage) }
     
     LaunchedEffect(uiState.messages.size) {
@@ -47,6 +50,17 @@ fun ChatScreen(
     
     LaunchedEffect(uiState.draftMessage) {
         inputText = uiState.draftMessage
+    }
+
+    LaunchedEffect(uiState.pendingOpenUrl) {
+        val url = uiState.pendingOpenUrl ?: return@LaunchedEffect
+        runCatching {
+            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(intent)
+        }
+        viewModel.consumePendingOpenUrl()
     }
     
     Scaffold(
@@ -73,11 +87,11 @@ fun ChatScreen(
                     containerColor = SurfaceDark
                 ),
                 actions = {
-                    // Realtime toggle
+                    // Agent toggle
                     IconButton(onClick = { viewModel.toggleRealtimeMode() }) {
                         Icon(
-                            imageVector = if (uiState.isRealtime) Icons.Default.Bolt else Icons.Default.BoltOutlined,
-                            contentDescription = "Realtime mode",
+                            imageVector = Icons.Default.Bolt,
+                            contentDescription = "Agent mode",
                             tint = if (uiState.isRealtime) CyanAccent else TextSecondary
                         )
                     }
@@ -135,6 +149,50 @@ fun ChatScreen(
                             style = MaterialTheme.typography.bodySmall,
                             color = AmberWarning
                         )
+                        if (uiState.pendingCount > 0) {
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = "• ${uiState.pendingCount} queued",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = AmberWarning
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (uiState.sessions.isNotEmpty()) {
+                LazyRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    items(uiState.sessions.take(8), key = { it.sessionId }) { session ->
+                        val isSelected = session.sessionId == uiState.currentSessionId
+                        AssistChip(
+                            onClick = { viewModel.loadChatHistory(session.sessionId) },
+                            label = {
+                                Text(
+                                    text = session.preview.takeIf { it.isNotBlank() } ?: "Untitled chat",
+                                    maxLines = 1
+                                )
+                            },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Default.History,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            },
+                            colors = AssistChipDefaults.assistChipColors(
+                                containerColor = if (isSelected) PrimaryPurple.copy(alpha = 0.25f) else GlassWhite,
+                                labelColor = TextPrimary,
+                                leadingIconContentColor = if (isSelected) CyanAccent else TextSecondary
+                            ),
+                            border = AssistChipDefaults.assistChipBorder(
+                                borderColor = if (isSelected) PrimaryPurple else GlassBorder
+                            )
+                        )
                     }
                 }
             }
@@ -185,7 +243,7 @@ fun ChatScreen(
                         },
                         placeholder = { 
                             Text(
-                                text = if (uiState.isRealtime) "Ask with web search..." else "Ask Jarvis...",
+                                text = if (uiState.isRealtime) "Ask with tools and research..." else "Ask Jarvis...",
                                 color = TextTertiary
                             ) 
                         },
@@ -340,26 +398,12 @@ fun ThinkingIndicator() {
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                repeat(3) { index ->
-                    val alpha by animateFloatAsState(
-                        targetValue = 1f,
-                        animationSpec = infiniteRepeatable(
-                            animation = keyframes {
-                                durationMillis = 1000
-                                0f at 0
-                                1f at 500
-                                0f at 1000
-                            },
-                            repeatMode = RepeatMode.Restart,
-                            initialStartOffset = StartOffset(index * 200)
-                        ),
-                        label = "dot$index"
-                    )
+                repeat(3) {
                     Box(
                         modifier = Modifier
                             .size(8.dp)
                             .clip(CircleShape)
-                            .background(CyanAccent.copy(alpha = alpha))
+                            .background(CyanAccent.copy(alpha = 0.85f))
                     )
                 }
             }

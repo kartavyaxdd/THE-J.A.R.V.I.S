@@ -15,12 +15,16 @@ import androidx.core.app.NotificationCompat
 import com.jarvis.client.BuildConfig
 import com.jarvis.client.MainActivity
 import com.jarvis.client.R
+import com.jarvis.client.data.api.WebSocketManager
 import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.*
 import ai.picovoice.porcupine.*
+import javax.inject.Inject
 
 @AndroidEntryPoint
 class VoiceService : Service() {
+    @Inject
+    lateinit var webSocketManager: WebSocketManager
     
     companion object {
         const val CHANNEL_ID = "jarvis_voice_channel"
@@ -135,7 +139,11 @@ class VoiceService : Service() {
                         }
                         
                         // Forward audio data
-                        onAudioData?.invoke(buffer.copyOf())
+                        val audioFrame = buffer.copyOf(read)
+                        onAudioData?.invoke(audioFrame)
+                        if (read > 0) {
+                            webSocketManager.sendBinary(shortArrayToByteArray(audioFrame))
+                        }
                     }
                 }
             } catch (e: Exception) {
@@ -191,5 +199,14 @@ class VoiceService : Service() {
     
     fun setAudioDataCallback(callback: (ShortArray) -> Unit) {
         onAudioData = callback
+    }
+
+    private fun shortArrayToByteArray(samples: ShortArray): ByteArray {
+        val bytes = ByteArray(samples.size * 2)
+        samples.forEachIndexed { index, sample ->
+            bytes[index * 2] = (sample.toInt() and 0xFF).toByte()
+            bytes[index * 2 + 1] = ((sample.toInt() shr 8) and 0xFF).toByte()
+        }
+        return bytes
     }
 }

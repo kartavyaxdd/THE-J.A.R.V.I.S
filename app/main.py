@@ -860,6 +860,18 @@ async def lifespan(app: FastAPI):
             pass
         
         try:
+            if telegram_bot_service:
+                telegram_bot_service.stop()
+                logger.info("Telegram bot service stopped.")
+        except RuntimeError as e:
+            if "Event loop is closed" in str(e):
+                logger.debug("Telegram bot shutdown skipped (event loop closed)")
+            else:
+                logger.warning(f"Telegram bot shutdown error: {e}")
+        except Exception as e:
+            logger.warning(f"Telegram bot shutdown error: {e}")
+
+        try:
             if voice_service and voice_service.is_active:
                 voice_service.stop()
                 logger.info("Voice mode stopped.")
@@ -1917,14 +1929,15 @@ async def notify_test(request: NotificationRequest):
 
 
 @app.post("/agent/execute", response_model=AgentResponse)
-async def agent_execute(request: AgentRequest):
+async def agent_execute(request: AgentRequest, req: Request):
     if not agent_service:
         raise HTTPException(status_code=503, detail="Agent service not initialized")
     if not chat_service:
         raise HTTPException(status_code=503, detail="Chat service not initialized")
 
     try:
-        session_id = chat_service.get_or_create_session(request.session_id)
+        device_id, device_name = _get_device_info(req)
+        session_id = chat_service.get_or_create_session(request.session_id, device_id, device_name)
         result = agent_service.execute(
             session_id=session_id,
             user_request=request.message,
@@ -3725,6 +3738,47 @@ async def list_workflows(limit: int = 100, offset: int = 0):
     return workflow_service.list()
 
 
+@app.post("/workflows/from-natural-language", response_model=dict, tags=["Workflows"])
+async def create_workflow_from_nl(request: dict):
+    """Create a workflow from natural language description."""
+    description = request.get("description", "").strip()
+    
+    if not description:
+        raise HTTPException(status_code=400, detail="Description is required")
+    
+    if len(description) < 10:
+        raise HTTPException(status_code=400, detail="Description too short. Provide more detail.")
+    
+    try:
+        from app.services.nl_workflow_service import nl_to_workflow_smart
+        workflow_data = await nl_to_workflow_smart(description)
+        
+        if "error" in workflow_data:
+            raise HTTPException(status_code=500, detail=workflow_data["error"])
+        
+        # Save the workflow
+        if not workflow_service:
+            raise HTTPException(status_code=503, detail="Workflow service not initialized")
+        
+        workflow_id, success = workflow_service.create(workflow_data)
+        
+        if not success or not workflow_id:
+            raise HTTPException(status_code=400, detail="Failed to save generated workflow")
+        
+        return {
+            "ok": True,
+            "workflow_id": workflow_id,
+            "workflow": workflow_data,
+            "message": "Workflow created from natural language"
+        }
+        
+    except ImportError as e:
+        raise HTTPException(status_code=500, detail=f"Service unavailable: {str(e)}")
+    except Exception as e:
+        logger.error(f"NL to workflow error: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+
 @app.post("/workflows", response_model=dict, tags=["Workflows"])
 async def create_workflow(request: dict):
     """Create a new workflow."""
@@ -3863,6 +3917,16 @@ async def get_execution_status(execution_id: str):
 browser_automation = None
 browser_agent_service = None
 
+
+def ensure_browser_services_initialized():
+    """Lazily initialize browser services if startup hooks did not populate them."""
+    global browser_automation, browser_agent_service
+    if browser_automation is None:
+        from app.services.browser_automation_service import get_browser_automation
+        browser_automation = get_browser_automation()
+    if browser_agent_service is None:
+        browser_agent_service = get_browser_agent_service()
+
 @app.on_event("startup")
 async def init_browser_service():
     global browser_automation, browser_agent_service
@@ -3881,7 +3945,7 @@ async def shutdown_browser_agent_service():
             logger.warning(f"Browser agent cleanup warning: {e}")
     try:
         from app.services.browser_service import get_browser_service
-        get_browser_service().shutdown()
+        await get_browser_service().shutdown_async()
     except Exception as e:
         logger.warning(f"Browser service shutdown warning: {e}")
 
@@ -3889,6 +3953,7 @@ async def shutdown_browser_agent_service():
 @app.post("/browser/navigate", tags=["Browser"])
 async def browser_navigate(request: BrowserNavigateRequest):
     """Navigate to URL and extract content."""
+    ensure_browser_services_initialized()
     if not browser_automation:
         raise HTTPException(status_code=503, detail="Browser service not initialized")
     
@@ -3925,6 +3990,7 @@ async def browser_navigate(request: BrowserNavigateRequest):
 @app.post("/browser/screenshot", tags=["Browser"])
 async def browser_screenshot(request: BrowserScreenshotRequest):
     """Take screenshot of webpage."""
+    ensure_browser_services_initialized()
     if not browser_automation:
         raise HTTPException(status_code=503, detail="Browser service not initialized")
     
@@ -3963,6 +4029,7 @@ async def browser_screenshot(request: BrowserScreenshotRequest):
 @app.post("/browser/pdf", tags=["Browser"])
 async def browser_pdf(request: BrowserPdfRequest):
     """Generate PDF from webpage."""
+    ensure_browser_services_initialized()
     if not browser_automation:
         raise HTTPException(status_code=503, detail="Browser service not initialized")
     
@@ -3997,6 +4064,7 @@ async def browser_pdf(request: BrowserPdfRequest):
 @app.post("/browser/form", tags=["Browser"])
 async def browser_form(request: BrowserFormRequest):
     """Fill and submit web form."""
+    ensure_browser_services_initialized()
     if not browser_automation:
         raise HTTPException(status_code=503, detail="Browser service not initialized")
     
@@ -4033,6 +4101,7 @@ async def browser_form(request: BrowserFormRequest):
 @app.post("/browser/scrape", tags=["Browser"])
 async def browser_scrape(request: BrowserScrapeRequest):
     """Scrape structured data from webpage."""
+    ensure_browser_services_initialized()
     if not browser_automation:
         raise HTTPException(status_code=503, detail="Browser service not initialized")
     
@@ -4066,6 +4135,7 @@ async def browser_scrape(request: BrowserScrapeRequest):
 @app.post("/browser/download", tags=["Browser"])
 async def browser_download(request: BrowserDownloadRequest):
     """Download file from URL."""
+    ensure_browser_services_initialized()
     if not browser_automation:
         raise HTTPException(status_code=503, detail="Browser service not initialized")
     
@@ -4099,6 +4169,7 @@ async def browser_download(request: BrowserDownloadRequest):
 @app.get("/browser/sessions", tags=["Browser"])
 async def list_browser_sessions():
     """List active browser sessions."""
+    ensure_browser_services_initialized()
     if not browser_automation:
         raise HTTPException(status_code=503, detail="Browser service not initialized")
     
@@ -4116,6 +4187,7 @@ async def list_browser_sessions():
 @app.delete("/browser/sessions", tags=["Browser"])
 async def cleanup_browser_sessions():
     """Close all browser sessions."""
+    ensure_browser_services_initialized()
     if not browser_automation:
         raise HTTPException(status_code=503, detail="Browser service not initialized")
     
@@ -4130,6 +4202,7 @@ async def cleanup_browser_sessions():
 @app.post("/browser/agent/plan", response_model=Dict[str, Any], tags=["Browser Agent"])
 async def browser_agent_plan(request: BrowserAgentPlanRequest):
     """Generate an executable browser-agent plan from a natural-language goal."""
+    ensure_browser_services_initialized()
     if not browser_agent_service:
         raise HTTPException(status_code=503, detail="Browser agent service not initialized")
 
@@ -4155,6 +4228,7 @@ async def browser_agent_plan(request: BrowserAgentPlanRequest):
 @app.post("/browser/agent/run", response_model=BrowserAgentRunResponse, tags=["Browser Agent"])
 async def browser_agent_run(request: BrowserAgentRunRequest):
     """Run browser AI agent with full autonomy."""
+    ensure_browser_services_initialized()
     if not browser_agent_service:
         raise HTTPException(status_code=503, detail="Browser agent service not initialized")
 
@@ -4194,6 +4268,7 @@ async def browser_agent_run(request: BrowserAgentRunRequest):
 @app.get("/browser/agent/runs/{run_id}", response_model=BrowserAgentRunResponse, tags=["Browser Agent"])
 async def browser_agent_run_status(run_id: str, include_steps: bool = False, steps_limit: int = 200):
     """Get status/details for a browser agent run."""
+    ensure_browser_services_initialized()
     if not browser_agent_service:
         raise HTTPException(status_code=503, detail="Browser agent service not initialized")
 
@@ -4209,6 +4284,7 @@ async def browser_agent_run_status(run_id: str, include_steps: bool = False, ste
 @app.get("/browser/agent/runs", response_model=BrowserAgentRunListResponse, tags=["Browser Agent"])
 async def browser_agent_runs(limit: int = 50):
     """List recent browser agent runs."""
+    ensure_browser_services_initialized()
     if not browser_agent_service:
         raise HTTPException(status_code=503, detail="Browser agent service not initialized")
 
@@ -4219,6 +4295,7 @@ async def browser_agent_runs(limit: int = 50):
 @app.post("/browser/agent/runs/{run_id}/cancel", response_model=BrowserAgentCancelResponse, tags=["Browser Agent"])
 async def browser_agent_cancel(run_id: str):
     """Cancel an active browser agent run."""
+    ensure_browser_services_initialized()
     if not browser_agent_service:
         raise HTTPException(status_code=503, detail="Browser agent service not initialized")
 

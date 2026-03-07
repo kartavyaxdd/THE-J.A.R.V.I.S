@@ -1,6 +1,7 @@
 package com.jarvis.client.ui.screens
 
 import android.Manifest
+import android.content.pm.PackageManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.*
@@ -23,6 +24,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
 import androidx.hilt.navigation.compose.hiltViewModel
 import com.jarvis.client.ui.theme.*
 import com.jarvis.client.ui.viewmodel.VoiceViewModel
@@ -40,9 +42,18 @@ fun VoiceScreen(
     val permissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { granted ->
+        viewModel.setPermissionGranted(granted)
         if (granted) {
             viewModel.toggleVoice()
         }
+    }
+
+    LaunchedEffect(context) {
+        val granted = ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.RECORD_AUDIO
+        ) == PackageManager.PERMISSION_GRANTED
+        viewModel.setPermissionGranted(granted)
     }
     
     Scaffold(
@@ -97,6 +108,29 @@ fun VoiceScreen(
                     style = MaterialTheme.typography.headlineSmall,
                     color = TextSecondary
                 )
+
+                Text(
+                    text = uiState.statusMessage,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = CyanAccent
+                )
+
+                if (!uiState.error.isNullOrBlank()) {
+                    Surface(
+                        color = ErrorRed.copy(alpha = 0.18f),
+                        shape = MaterialTheme.shapes.medium,
+                        modifier = Modifier
+                            .padding(horizontal = 32.dp)
+                            .fillMaxWidth()
+                    ) {
+                        Text(
+                            text = uiState.error!!,
+                            modifier = Modifier.padding(14.dp),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = ErrorRed
+                        )
+                    }
+                }
                 
                 // Main mic button with animation
                 Box(contentAlignment = Alignment.Center) {
@@ -298,9 +332,9 @@ fun WaveformRing(
         for (i in 0 until 360 step 3) {
             val angle = i * PI / 180
             val waveOffset = if (isActive) {
-                sin(angle * 8 + phase) * amplitude * 20.dp.toPx()
+                (sin(angle * 8 + phase) * amplitude * 20.dp.toPx()).toFloat()
             } else {
-                sin(angle * 4 + phase) * 2.dp.toPx()
+                (sin(angle * 4 + phase) * 2.dp.toPx()).toFloat()
             }
             val radius = baseRadius + waveOffset
             

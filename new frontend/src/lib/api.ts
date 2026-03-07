@@ -348,7 +348,7 @@ export interface TriggerCondition {
 }
 
 export interface TriggerAction {
-  type: "notification" | "run_skill" | "webhook" | "reminder" | "email" | "llm" | "delay" | "log";
+  type: "notification" | "run_skill" | "webhook" | "reminder" | "email" | "llm" | "delay" | "log" | "browser_scrape" | "browser_navigate" | "screenshot" | "http_request" | "shell_command" | "python_code" | "file_operation" | "condition" | "switch";
   params: Record<string, any>;
   retry_on_fail?: boolean;
   max_retries?: number;
@@ -454,6 +454,9 @@ export const workflows = {
   
   create: (workflow: Partial<Workflow>) => 
     post<{ workflow: Workflow }>("/workflows", workflow),
+  
+  createFromNL: (description: string) =>
+    post<{ workflow_id: string; workflow: any; message: string }>("/workflows/from-natural-language", { description }),
   
   update: (id: string, workflow: Partial<Workflow>) => 
     put<{ workflow: Workflow }>(`/workflows/${id}`, workflow),

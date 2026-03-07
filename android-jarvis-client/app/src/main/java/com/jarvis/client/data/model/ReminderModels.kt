@@ -24,26 +24,36 @@ data class Goal(
     val description: String? = null,
     val status: String = "active",
     val priority: String = "medium",
-    @SerialName("created_at") val createdAt: String,
-    @SerialName("target_date") val targetDate: String? = null,
+    @SerialName("created_at") val createdAt: Double = 0.0,
+    val deadline: String? = null,
     val milestones: List<Milestone> = emptyList(),
     val notes: List<GoalNote> = emptyList(),
     val progress: Float = 0f
-)
+) {
+    val completedMilestones: Int
+        get() = milestones.count { it.done }
+
+    val progressFraction: Float
+        get() = if (progress > 1f) (progress / 100f).coerceIn(0f, 1f) else progress.coerceIn(0f, 1f)
+}
 
 @Serializable
 data class Milestone(
     val id: String,
     val title: String,
-    val completed: Boolean = false,
-    @SerialName("completed_at") val completedAt: String? = null
+    val done: Boolean = false,
+    @SerialName("completed_at") val completedAt: Double? = null
 )
 
 @Serializable
 data class GoalNote(
-    val id: String,
-    val content: String,
-    @SerialName("created_at") val createdAt: String
+    val text: String = "",
+    val timestamp: Double = 0.0
+)
+
+@Serializable
+data class GoalListResponse(
+    val goals: List<Goal> = emptyList()
 )
 
 @Serializable

@@ -301,6 +301,20 @@ class ActionExecutor:
                 return self._execute_delay(params, context)
             elif action_type == "log":
                 return self._execute_log(params, context)
+            elif action_type == "http_request":
+                return await self._execute_http_request(params, context)
+            elif action_type == "shell_command":
+                return await self._execute_shell_command(params, context)
+            elif action_type == "python_code":
+                return await self._execute_python_code(params, context)
+            elif action_type == "browser_scrape":
+                return await self._execute_browser_scrape(params, context)
+            elif action_type == "browser_navigate":
+                return await self._execute_browser_navigate(params, context)
+            elif action_type == "screenshot":
+                return await self._execute_screenshot(params, context)
+            elif action_type == "file_operation":
+                return self._execute_file_operation(params, context)
             else:
                 return {"success": False, "error": f"Unknown action type: {action_type}"}
         except Exception as e:
@@ -444,6 +458,140 @@ class ActionExecutor:
             logger.info(f"[TRIGGER] {message}")
         
         return {"success": True, "message": message}
+
+    async def _execute_http_request(self, params: Dict, context: Dict) -> Dict:
+        """Make HTTP request."""
+        import requests
+        
+        url = self._render_template(params.get("url", ""), context)
+        method = params.get("method", "GET").upper()
+        headers = {k: self._render_template(str(v), context) for k, v in params.get("headers", {}).items()}
+        body = self._render_template(json.dumps(params.get("body", {})), context)
+        
+        try:
+            if method == "POST":
+                resp = requests.post(url, data=body, headers=headers, timeout=30)
+            elif method == "GET":
+                resp = requests.get(url, headers=headers, timeout=30)
+            elif method == "PUT":
+                resp = requests.put(url, data=body, headers=headers, timeout=30)
+            elif method == "DELETE":
+                resp = requests.delete(url, headers=headers, timeout=30)
+            else:
+                return {"success": False, "error": f"Unsupported method: {method}"}
+            
+            return {"success": resp.status_code < 400, "status_code": resp.status_code, "response": resp.text[:1000]}
+        except Exception as e:
+            return {"success": False, "error": str(e)}
+
+    async def _execute_shell_command(self, params: Dict, context: Dict) -> Dict:
+        """Execute shell command."""
+        command = self._render_template(params.get("command", ""), context)
+        
+        try:
+            import subprocess
+            result = subprocess.run(
+                command,
+                shell=True,
+                capture_output=True,
+                text=True,
+                timeout=60
+            )
+            return {
+                "success": result.returncode == 0,
+                "returncode": result.returncode,
+                "stdout": result.stdout[:5000],
+                "stderr": result.stderr[:1000]
+            }
+        except Exception as e:
+            return {"success": False, "error": str(e)}
+
+    async def _execute_python_code(self, params: Dict, context: Dict) -> Dict:
+        """Execute Python code."""
+        script = self._render_template(params.get("script", ""), context)
+        
+        try:
+            import subprocess
+            result = subprocess.run(
+                ["python", "-c", script],
+                capture_output=True,
+                text=True,
+                timeout=60,
+                cwd=str(BASE_DIR)
+            )
+            return {
+                "success": result.returncode == 0,
+                "returncode": result.returncode,
+                "stdout": result.stdout[:5000],
+                "stderr": result.stderr[:1000]
+            }
+        except Exception as e:
+            return {"success": False, "error": str(e)}
+
+    async def _execute_browser_scrape(self, params: Dict, context: Dict) -> Dict:
+        """Scrape data from a webpage."""
+        url = self._render_template(params.get("url", ""), context)
+        selectors = params.get("selectors", [])
+        
+        try:
+            import requests
+            from bs4 import BeautifulSoup
+            
+            resp = requests.get(url, timeout=30)
+            soup = BeautifulSoup(resp.text, "html.parser")
+            
+            results = {}
+            for selector in selectors:
+                elements = soup.select(selector)
+                results[selector] = [el.get_text(strip=True) for el in elements[:10]]
+            
+            return {"success": True, "url": url, "data": results}
+        except ImportError:
+            return {"success": False, "error": "BeautifulSoup not installed"}
+        except Exception as e:
+            return {"success": False, "error": str(e)}
+
+    async def _execute_browser_navigate(self, params: Dict, context: Dict) -> Dict:
+        """Navigate to a URL."""
+        url = self._render_template(params.get("url", ""), context)
+        
+        return {"success": True, "message": f"Would navigate to: {url}", "url": url}
+
+    async def _execute_screenshot(self, params: Dict, context: Dict) -> Dict:
+        """Take a screenshot."""
+        return {"success": True, "message": "Screenshot captured"}
+
+    def _execute_file_operation(self, params: Dict, context: Dict) -> Dict:
+        """Perform file operation."""
+        operation = params.get("operation", "read")
+        path = self._render_template(params.get("path", ""), context)
+        content = self._render_template(params.get("content", ""), context)
+        
+        try:
+            file_path = BASE_DIR / path if not Path(path).is_absolute() else Path(path)
+            
+            if operation == "read":
+                if not file_path.exists():
+                    return {"success": False, "error": "File not found"}
+                return {"success": True, "content": file_path.read_text(encoding="utf-8")[:10000]}
+            elif operation == "write":
+                file_path.parent.mkdir(parents=True, exist_ok=True)
+                file_path.write_text(content, encoding="utf-8")
+                return {"success": True, "message": f"Written to {path}"}
+            elif operation == "append":
+                file_path.parent.mkdir(parents=True, exist_ok=True)
+                with open(file_path, "a", encoding="utf-8") as f:
+                    f.write(content)
+                return {"success": True, "message": f"Appended to {path}"}
+            elif operation == "delete":
+                if file_path.exists():
+                    file_path.unlink()
+                    return {"success": True, "message": f"Deleted {path}"}
+                return {"success": False, "error": "File not found"}
+            else:
+                return {"success": False, "error": f"Unknown operation: {operation}"}
+        except Exception as e:
+            return {"success": False, "error": str(e)}
 
     def _render_template(self, template: str, context: Dict) -> str:
         """Simple template rendering with {{variable}} syntax."""

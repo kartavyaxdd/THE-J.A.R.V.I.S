@@ -1,9 +1,6 @@
 package com.jarvis.client.data.api
 
-import com.jarvis.client.BuildConfig
 import com.jarvis.client.data.local.PreferencesManager
-import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.runBlocking
 import okhttp3.Interceptor
 import okhttp3.Response
 import javax.inject.Inject
@@ -16,24 +13,19 @@ class AuthInterceptor @Inject constructor(
     
     override fun intercept(chain: Interceptor.Chain): Response {
         val originalRequest = chain.request()
-        
-        val token = runBlocking { preferencesManager.authToken.first() }
-        
+        val token = preferencesManager.currentAuthToken
         val newRequest = originalRequest.newBuilder()
             .addHeader("ngrok-skip-browser-warning", "true")
-            .addHeader("X-Device-Id", getDeviceId())
+            .addHeader("X-Device-Id", preferencesManager.currentDeviceId)
             .addHeader("X-Device-Name", "Android")
             .apply {
                 if (!token.isNullOrEmpty()) {
                     addHeader("X-Auth-Token", token)
+                    addHeader("Authorization", "Bearer $token")
                 }
             }
             .build()
         
         return chain.proceed(newRequest)
-    }
-    
-    private fun getDeviceId(): String {
-        return runBlocking { preferencesManager.deviceId.first() } ?: "android_default"
     }
 }

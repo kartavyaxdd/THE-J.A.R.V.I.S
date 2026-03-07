@@ -16,6 +16,11 @@ _TELEGRAM_SAFE_MESSAGE_LEN = 3900
 _RETRYABLE_HTTP_CODES = {429, 500, 502, 503, 504}
 
 
+class TelegramPollingConflictError(RuntimeError):
+    """Raised when another Telegram poller already owns getUpdates."""
+    pass
+
+
 class TelegramService:
     """
     Service to send notifications via Telegram Bot API.
@@ -179,12 +184,17 @@ class TelegramService:
 
         try:
             response = requests.get(url, params=params, timeout=timeout + 5)
-            response.raise_for_status()
             data = response.json()
+            if response.status_code == 409:
+                description = data.get("description", "Telegram polling conflict")
+                raise TelegramPollingConflictError(description)
+            response.raise_for_status()
             if not data.get("ok"):
                 logger.warning("Telegram get_updates failed: %s", data.get("description", "Unknown error"))
                 return []
             return data.get("result", [])
+        except TelegramPollingConflictError:
+            raise
         except Exception as e:
             logger.warning("Telegram get_updates failed: %s", e)
             return []

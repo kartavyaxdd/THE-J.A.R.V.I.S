@@ -216,7 +216,7 @@ class BrowserNavigateRequest(BaseModel):
     wait_until: str = Field(default="networkidle", description="When to consider page loaded")
     extract_content: bool = Field(default=True, description="Whether to extract content")
     extract_type: str = Field(default="text", description="Type of content to extract")
-    headless: bool = Field(default=True, description="Run headless")
+    headless: bool = Field(default=False, description="Run headless")
 
 
 class BrowserNavigateResponse(BaseModel):
@@ -236,7 +236,7 @@ class BrowserScreenshotRequest(BaseModel):
     full_page: bool = Field(default=True, description="Capture full page")
     selector: Optional[str] = Field(default=None, description="CSS selector for specific element")
     filename: Optional[str] = Field(default=None, description="Custom filename")
-    headless: bool = Field(default=True, description="Run headless")
+    headless: bool = Field(default=False, description="Run headless")
 
 
 class BrowserScreenshotResponse(BaseModel):
@@ -255,7 +255,7 @@ class BrowserPdfRequest(BaseModel):
     url: str = Field(..., description="URL to convert")
     filename: Optional[str] = Field(default=None, description="Custom filename")
     wait_until: str = Field(default="networkidle", description="When to consider page loaded")
-    headless: bool = Field(default=True, description="Run headless")
+    headless: bool = Field(default=False, description="Run headless")
 
 
 class BrowserPdfResponse(BaseModel):
@@ -271,10 +271,10 @@ class BrowserPdfResponse(BaseModel):
 class BrowserFormRequest(BaseModel):
     """Request to fill a web form."""
     url: str = Field(..., description="Form page URL")
-    form_data: Dict[str, str] = Field(..., description="Field selectors and values")
+    form_data: Dict[str, str] = Field(..., description="Field names or selectors mapped to values")
     submit_selector: Optional[str] = Field(default=None, description="Submit button selector")
     wait_for_navigation: bool = Field(default=True, description="Wait for navigation")
-    headless: bool = Field(default=True, description="Run headless")
+    headless: bool = Field(default=False, description="Run headless")
 
 
 class BrowserFormResponse(BaseModel):
@@ -282,7 +282,7 @@ class BrowserFormResponse(BaseModel):
     success: bool
     url: Optional[str] = None
     title: Optional[str] = None
-    filled_fields: List[str] = Field(default_factory=list)
+    filled_fields: List[Dict[str, str]] = Field(default_factory=list)
     errors: Optional[List[str]] = None
     error: Optional[str] = None
     duration_ms: int = 0
@@ -292,7 +292,7 @@ class BrowserScrapeRequest(BaseModel):
     """Request to scrape web data."""
     url: str = Field(..., description="URL to scrape")
     selectors: Dict[str, str] = Field(..., description="Field names and CSS selectors")
-    headless: bool = Field(default=True, description="Run headless")
+    headless: bool = Field(default=False, description="Run headless")
 
 
 class BrowserScrapeResponse(BaseModel):
@@ -309,7 +309,7 @@ class BrowserDownloadRequest(BaseModel):
     """Request to download file."""
     url: str = Field(..., description="URL to download from")
     filename: Optional[str] = Field(default=None, description="Custom filename")
-    headless: bool = Field(default=True, description="Run headless")
+    headless: bool = Field(default=False, description="Run headless")
 
 
 class BrowserDownloadResponse(BaseModel):
@@ -370,7 +370,7 @@ class BrowserAgentPlanRequest(BaseModel):
     goal: str = Field(..., min_length=1, max_length=4000)
     max_steps: int = Field(default=25, ge=1, le=100)
     max_duration_ms: int = Field(default=120000, ge=1000, le=900000)
-    headless: bool = True
+    headless: bool = False
     session_mode: str = Field(default="ephemeral", description="ephemeral|persistent")
     trace: bool = True
     max_artifact_size_mb: int = Field(default=25, ge=1, le=200)
@@ -383,7 +383,7 @@ class BrowserAgentRunRequest(BaseModel):
     plan: Optional[List[BrowserAgentStep]] = None
     max_steps: int = Field(default=25, ge=1, le=100)
     max_duration_ms: int = Field(default=120000, ge=1000, le=900000)
-    headless: bool = True
+    headless: bool = False
     session_mode: str = Field(default="ephemeral", description="ephemeral|persistent")
     trace: bool = True
     max_artifact_size_mb: int = Field(default=25, ge=1, le=200)

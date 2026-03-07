@@ -7,7 +7,7 @@ from typing import Optional
 
 from app.services.agent_service import AgentService
 from app.services.settings_service import SettingsService
-from app.services.telegram_service import TelegramService
+from app.services.telegram_service import TelegramPollingConflictError, TelegramService
 from app.services.vision_service import VisionService
 from app.services.screen_service import ScreenService
 
@@ -39,6 +39,8 @@ class TelegramBotService:
         self._stop_event = threading.Event()
         self._thread: Optional[threading.Thread] = None
         self._last_update_id = 0
+        self._conflict_backoff_until = 0.0
+        self._last_conflict_log_at = 0.0
 
         # Temp dir for downloads
         self._temp_dir = os.path.join(os.getcwd(), "tmp", "telegram")
@@ -66,6 +68,9 @@ class TelegramBotService:
         """Stop the background polling thread."""
         self._stop_event.set()
         self._log("Telegram Bot Service stopping...")
+        if self._thread and self._thread.is_alive():
+            self._thread.join(timeout=5)
+        self._thread = None
 
     def _run_loop(self):
         """Main polling loop."""
@@ -73,12 +78,22 @@ class TelegramBotService:
 
         while not self._stop_event.is_set():
             try:
+                if self._conflict_backoff_until > time.time():
+                    time.sleep(1)
+                    continue
                 updates = self.telegram_service.get_updates(offset=self._last_update_id + 1, timeout=20)
                 if updates:
                     self._log(f"Received {len(updates)} updates")
                 for update in updates:
                     self._last_update_id = max(self._last_update_id, update.get("update_id", 0))
                     self._handle_update(update)
+            except TelegramPollingConflictError as e:
+                now = time.time()
+                self._conflict_backoff_until = now + 60
+                if now - self._last_conflict_log_at >= 60:
+                    self._log(f"Telegram polling conflict detected; backing off for 60s: {e}")
+                    self._last_conflict_log_at = now
+                time.sleep(1)
             except Exception as e:
                 self._log(f"Error in Telegram Bot loop: {e}")
                 time.sleep(5)

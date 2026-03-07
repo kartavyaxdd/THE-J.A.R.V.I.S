@@ -29,12 +29,17 @@ class AuthViewModel @Inject constructor(
     
     private val _isLocked = MutableStateFlow(false)
     val isLocked: StateFlow<Boolean> = _isLocked.asStateFlow()
-    
+
     init {
         viewModelScope.launch {
-            preferencesManager.isAuthenticated.collect { authenticated ->
-                if (authenticated && !_authState.value.requiresAuth) {
-                    _authState.update { it.copy(isAuthenticated = true) }
+            combine(
+                preferencesManager.isAuthenticated,
+                preferencesManager.authToken
+            ) { authenticated, token ->
+                authenticated && !token.isNullOrBlank()
+            }.distinctUntilChanged().collect { authenticated ->
+                _authState.update { state ->
+                    if (!state.requiresAuth) state else state.copy(isAuthenticated = authenticated)
                 }
             }
         }
@@ -52,6 +57,11 @@ class AuthViewModel @Inject constructor(
                         // Check if we have a valid token
                         when (val verifyResult = repository.verifyAuth()) {
                             is ApiResult.Success -> {
+                                preferencesManager.setAuthenticated(verifyResult.data.valid)
+                                if (!verifyResult.data.valid) {
+                                    preferencesManager.setAuthToken(null)
+                                    preferencesManager.setSessionId(null)
+                                }
                                 _authState.update { 
                                     it.copy(
                                         isLoading = false,
@@ -164,8 +174,10 @@ class AuthViewModel @Inject constructor(
     fun logout() {
         viewModelScope.launch {
             preferencesManager.setAuthToken(null)
+            preferencesManager.setCrossDeviceToken(null)
             preferencesManager.setPinHash(null)
             preferencesManager.setAuthenticated(false)
+            preferencesManager.setSessionId(null)
             _authState.update { 
                 it.copy(
                     isAuthenticated = false,

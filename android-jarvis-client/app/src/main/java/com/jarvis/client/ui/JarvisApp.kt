@@ -131,6 +131,10 @@ fun LoadingScreen() {
         modifier = Modifier.fillMaxSize(),
         contentAlignment = androidx.compose.ui.Alignment.Center
     ) {
-        CircularProgressIndicator(color = PrimaryPurple)
+        Text(
+            text = "Loading J.A.R.V.I.S...",
+            style = MaterialTheme.typography.titleMedium,
+            color = PrimaryPurple
+        )
     }
 }

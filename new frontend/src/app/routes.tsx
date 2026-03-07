@@ -7,6 +7,7 @@ import { Monitoring } from "./pages/Monitoring";
 import { Settings } from "./pages/Settings";
 import { Finance } from "./pages/Finance";
 import { Workflows } from "./pages/Workflows";
+import { WorkflowBuilder } from "./components/WorkflowBuilder";
 
 export const router = createBrowserRouter([
   {
@@ -20,6 +21,8 @@ export const router = createBrowserRouter([
       { path: "settings", Component: Settings },
       { path: "finance", Component: Finance },
       { path: "workflows", Component: Workflows },
+      { path: "workflows/builder", Component: () => <WorkflowBuilder /> },
+      { path: "workflows/builder/:id", Component: ({ params }: { params: { id: string } }) => <WorkflowBuilder workflowId={params.id} /> },
       { path: "*", element: <Navigate to="/chat" replace /> },
     ],
   },

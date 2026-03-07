@@ -5,12 +5,23 @@ import com.jarvis.client.data.local.*
 import com.jarvis.client.data.model.*
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flow
+import org.json.JSONObject
 import javax.inject.Inject
 import javax.inject.Singleton
 
 sealed class ApiResult<T> {
     data class Success<T>(val data: T) : ApiResult<T>()
     data class Error<T>(val message: String, val code: Int? = null) : ApiResult<T>()
+}
+
+sealed class AgentStreamEvent {
+    data class Metadata(val mode: String, val sessionId: String?) : AgentStreamEvent()
+    data class Activity(val step: String, val message: String) : AgentStreamEvent()
+    data class Chunk(val chunk: String) : AgentStreamEvent()
+    data class ClientAction(val action: String, val url: String? = null) : AgentStreamEvent()
+    data class Error(val message: String) : AgentStreamEvent()
+    data class Done(val sessionId: String?) : AgentStreamEvent()
 }
 
 @Singleton
@@ -94,8 +105,49 @@ class JarvisRepository @Inject constructor(
     suspend fun updatePendingMessage(message: PendingMessageEntity) = pendingMessageDao.update(message)
     
     // Agent
-    suspend fun executeAgent(message: String, sessionId: String?): ApiResult<AgentResponse> = safeApiCall {
-        api.executeAgent(AgentRequest(message, sessionId))
+    suspend fun executeAgent(
+        message: String,
+        sessionId: String?,
+        approved: Boolean = true
+    ): ApiResult<AgentResponse> = safeApiCall {
+        api.executeAgent(AgentRequest(message, sessionId, approved = approved))
+    }
+
+    fun streamAgent(
+        message: String,
+        sessionId: String?,
+        approved: Boolean = true
+    ): Flow<AgentStreamEvent> = flow {
+        val response = api.streamAgent(AgentRequest(message, sessionId, approved = approved))
+        if (!response.isSuccessful) {
+            val rawError = response.errorBody()?.string().orEmpty()
+            val errorMessage = extractErrorMessage(rawError)
+                ?: response.message().takeIf { it.isNotBlank() }
+                ?: "HTTP ${response.code()}"
+            emit(AgentStreamEvent.Error(errorMessage))
+            return@flow
+        }
+
+        val body = response.body()
+        if (body == null) {
+            emit(AgentStreamEvent.Error("Empty response body"))
+            return@flow
+        }
+
+        body.use { responseBody ->
+            val source = responseBody.source()
+            while (!source.exhausted()) {
+                val line = source.readUtf8Line() ?: break
+                if (!line.startsWith("data:")) {
+                    continue
+                }
+                val payload = line.removePrefix("data:").trim()
+                if (payload.isBlank()) {
+                    continue
+                }
+                emit(parseAgentStreamEvent(payload))
+            }
+        }
     }
     
     // Soul
@@ -119,8 +171,11 @@ class JarvisRepository @Inject constructor(
     suspend fun checkReminders(): ApiResult<List<Reminder>> = safeApiCall { api.checkReminders() }
     
     // Goals
-    suspend fun getGoals(status: String? = null): ApiResult<List<Goal>> = safeApiCall { 
-        api.getGoals(status) 
+    suspend fun getGoals(status: String? = null): ApiResult<List<Goal>> {
+        return when (val result = safeApiCall { api.getGoals(status) }) {
+            is ApiResult.Success -> ApiResult.Success(result.data.goals)
+            is ApiResult.Error -> ApiResult.Error(result.message, result.code)
+        }
     }
     
     suspend fun createGoal(request: CreateGoalRequest): ApiResult<Goal> = safeApiCall {
@@ -210,10 +265,66 @@ class JarvisRepository @Inject constructor(
                 response.body()?.let { ApiResult.Success(it) }
                     ?: ApiResult.Error("Empty response body")
             } else {
-                ApiResult.Error(response.message(), response.code())
+                val rawError = response.errorBody()?.string().orEmpty()
+                val errorMessage = extractErrorMessage(rawError)
+                    ?: response.message().takeIf { it.isNotBlank() }
+                    ?: "HTTP ${response.code()}"
+                ApiResult.Error(errorMessage, response.code())
             }
         } catch (e: Exception) {
             ApiResult.Error(e.message ?: "Unknown error")
+        }
+    }
+
+    private fun extractErrorMessage(rawError: String): String? {
+        if (rawError.isBlank()) return null
+        return runCatching {
+            val json = JSONObject(rawError)
+            when {
+                json.has("detail") -> json.optString("detail")
+                json.has("error") -> json.optString("error")
+                json.has("message") -> json.optString("message")
+                else -> null
+            }?.takeIf { it.isNotBlank() }
+        }.getOrNull() ?: rawError.takeIf { it.isNotBlank() }
+    }
+
+    private fun parseAgentStreamEvent(payload: String): AgentStreamEvent {
+        return runCatching {
+            val json = JSONObject(payload)
+            when (json.optString("type")) {
+                "activity" -> AgentStreamEvent.Activity(
+                    step = json.optString("step"),
+                    message = json.optString("message")
+                )
+                "client_action" -> AgentStreamEvent.ClientAction(
+                    action = json.optString("action"),
+                    url = json.optString("url").takeIf { it.isNotBlank() }
+                )
+                "error" -> AgentStreamEvent.Error(
+                    json.optString("error").ifBlank { json.optString("message", "Stream error") }
+                )
+                "metadata" -> AgentStreamEvent.Metadata(
+                    mode = json.optString("mode"),
+                    sessionId = json.optString("session_id").takeIf { it.isNotBlank() }
+                )
+                "done" -> AgentStreamEvent.Done(
+                    sessionId = json.optString("session_id").takeIf { it.isNotBlank() }
+                )
+                else -> {
+                    if (json.has("chunk")) {
+                        AgentStreamEvent.Chunk(
+                            json.optString("chunk")
+                                .replace("\\n", "\n")
+                                .replace("\\r", "\r")
+                        )
+                    } else {
+                        AgentStreamEvent.Error(payload)
+                    }
+                }
+            }
+        }.getOrElse {
+            AgentStreamEvent.Error(payload)
         }
     }
 }

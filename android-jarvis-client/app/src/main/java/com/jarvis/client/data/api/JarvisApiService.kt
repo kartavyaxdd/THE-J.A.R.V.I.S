@@ -1,8 +1,10 @@
 package com.jarvis.client.data.api
 
 import com.jarvis.client.data.model.*
+import okhttp3.ResponseBody
 import retrofit2.Response
 import retrofit2.http.*
+import retrofit2.http.Streaming
 
 interface JarvisApiService {
     
@@ -45,6 +47,10 @@ interface JarvisApiService {
     // Agent
     @POST("agent/execute")
     suspend fun executeAgent(@Body request: AgentRequest): Response<AgentResponse>
+
+    @Streaming
+    @POST("agent/stream")
+    suspend fun streamAgent(@Body request: AgentRequest): Response<ResponseBody>
     
     // Soul
     @GET("soul/state")
@@ -71,7 +77,7 @@ interface JarvisApiService {
     
     // Goals
     @GET("goals")
-    suspend fun getGoals(@Query("status") status: String? = null): Response<List<Goal>>
+    suspend fun getGoals(@Query("status") status: String? = null): Response<GoalListResponse>
     
     @POST("goals")
     suspend fun createGoal(@Body request: CreateGoalRequest): Response<Goal>

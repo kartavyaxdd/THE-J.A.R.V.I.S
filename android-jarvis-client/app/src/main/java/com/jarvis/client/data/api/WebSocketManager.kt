@@ -1,12 +1,17 @@
 package com.jarvis.client.data.api
 
+import com.jarvis.client.data.local.PreferencesManager
 import io.ktor.client.*
 import io.ktor.client.engine.cio.*
+import io.ktor.client.request.header
+import io.ktor.http.URLProtocol
 import io.ktor.client.plugins.websocket.*
 import io.ktor.websocket.*
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
 import java.util.concurrent.atomic.AtomicBoolean
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -24,7 +29,9 @@ sealed class WebSocketEvent {
 }
 
 @Singleton
-class WebSocketManager @Inject constructor() {
+class WebSocketManager @Inject constructor(
+    private val preferencesManager: PreferencesManager
+) {
 
     private val client = HttpClient(CIO) {
         install(WebSockets) {
@@ -35,6 +42,8 @@ class WebSocketManager @Inject constructor() {
     private var session: DefaultClientWebSocketSession? = null
     private val _events = MutableSharedFlow<WebSocketEvent>()
     val events: SharedFlow<WebSocketEvent> = _events.asSharedFlow()
+    private val _connectionState = MutableStateFlow(false)
+    val connectionState: StateFlow<Boolean> = _connectionState.asStateFlow()
 
     private val isConnected = AtomicBoolean(false)
     private var connectionJob: Job? = null
@@ -45,12 +54,15 @@ class WebSocketManager @Inject constructor() {
         isLenient = true
     }
 
-    fun connect(baseUrl: String, authToken: String?) {
+    fun connect(baseUrl: String? = null, authToken: String? = null) {
         if (isConnected.get()) return
 
-        val wsUrl = baseUrl
+        val wsUrl = (baseUrl ?: preferencesManager.currentBaseUrl)
             .replace("https://", "wss://")
             .replace("http://", "ws://")
+            .removeSuffix("/")
+        val token = authToken ?: preferencesManager.currentAuthToken
+        val deviceId = preferencesManager.currentDeviceId
 
         connectionJob = scope.launch {
             var retryCount = 0
@@ -59,10 +71,31 @@ class WebSocketManager @Inject constructor() {
             while (isActive && retryCount < maxRetries) {
                 try {
                     session = client.webSocketSession {
-                        url("$wsUrl/voice/ws")
+                        url {
+                            protocol = if (wsUrl.startsWith("wss://")) URLProtocol.WSS else URLProtocol.WS
+                            val normalized = wsUrl.removePrefix("wss://").removePrefix("ws://")
+                            val slashIndex = normalized.indexOf('/')
+                            val hostPort = if (slashIndex >= 0) normalized.substring(0, slashIndex) else normalized
+                            val basePath = if (slashIndex >= 0) normalized.substring(slashIndex) else ""
+                            val hostParts = hostPort.split(':', limit = 2)
+                            host = hostParts[0]
+                            port = hostParts.getOrNull(1)?.toIntOrNull()
+                                ?: if (protocol == URLProtocol.WSS) 443 else 80
+                            val resolvedPathSegments = (basePath.removePrefix("/").split('/')
+                                .filter { it.isNotBlank() } + "voice" + "call")
+                            pathSegments = resolvedPathSegments
+                        }
+                        header("ngrok-skip-browser-warning", "true")
+                        header("X-Device-Id", deviceId)
+                        header("X-Device-Name", "Android")
+                        if (!token.isNullOrBlank()) {
+                            header("X-Auth-Token", token)
+                            header("Authorization", "Bearer $token")
+                        }
                     }
 
                     isConnected.set(true)
+                    _connectionState.value = true
                     _events.emit(WebSocketEvent.Connected)
                     retryCount = 0
 
@@ -85,6 +118,7 @@ class WebSocketManager @Inject constructor() {
 
                 } catch (e: Exception) {
                     isConnected.set(false)
+                    _connectionState.value = false
                     session = null
                     _events.emit(WebSocketEvent.Disconnected)
 
@@ -100,31 +134,39 @@ class WebSocketManager @Inject constructor() {
 
     private suspend fun parseAndEmitEvent(text: String) {
         try {
-            val map = json.decodeFromString<Map<String, Any?>>(text)
+            val payload = json.parseToJsonElement(text).jsonObject
+            val eventType = payload["type"]?.toString()?.trim('"')
 
             when {
-                map.containsKey("chunk") -> {
-                    val chunk = map["chunk"]?.toString() ?: ""
-                    val done = map["done"] as? Boolean ?: false
-                    val sessionId = map["session_id"]?.toString()
+                payload.containsKey("chunk") -> {
+                    val chunk = payload["chunk"]?.toString()?.trim('"').orEmpty()
+                    val done = payload["done"]?.toString()?.toBoolean() ?: false
+                    val sessionId = payload["session_id"]?.toString()?.trim('"')
                     _events.emit(WebSocketEvent.StreamChunk(chunk, done, sessionId))
                 }
-                map.containsKey("search_results") -> {
-                    @Suppress("UNCHECKED_CAST")
-                    val results = map["search_results"] as? List<Map<String, String>> ?: emptyList()
+                payload.containsKey("search_results") -> {
+                    val results = payload["search_results"]?.jsonArray?.mapNotNull { item ->
+                        item as? kotlinx.serialization.json.JsonObject
+                    }?.map { item ->
+                        item.mapValues { entry -> entry.value.toString().trim('"') }
+                    } ?: emptyList()
                     _events.emit(WebSocketEvent.SearchResults(results))
                 }
-                map["type"] == "activity" -> {
-                    val step = map["step"]?.toString() ?: ""
-                    val message = map["message"]?.toString() ?: ""
+                eventType == "activity" -> {
+                    val step = payload["step"]?.toString()?.trim('"').orEmpty()
+                    val message = payload["message"]?.toString()?.trim('"').orEmpty()
                     _events.emit(WebSocketEvent.Activity(step, message))
                 }
-                map.containsKey("audio") -> {
-                    val audio = map["audio"]?.toString() ?: ""
-                    val sentence = map["sentence"]?.toString() ?: ""
+                payload.containsKey("audio") -> {
+                    val audio = payload["audio"]?.toString()?.trim('"').orEmpty()
+                    val sentence = payload["sentence"]?.toString()?.trim('"').orEmpty()
                     _events.emit(WebSocketEvent.Audio(audio, sentence))
                 }
-                map["type"] == "ping" -> {
+                eventType == "error" -> {
+                    val message = payload["message"]?.toString()?.trim('"') ?: "WebSocket error"
+                    _events.emit(WebSocketEvent.Error(message))
+                }
+                eventType == "ping" -> {
                     _events.emit(WebSocketEvent.Ping)
                 }
                 else -> {
@@ -150,6 +192,7 @@ class WebSocketManager @Inject constructor() {
             session?.close()
             session = null
             isConnected.set(false)
+            _connectionState.value = false
             _events.emit(WebSocketEvent.Disconnected)
         }
     }

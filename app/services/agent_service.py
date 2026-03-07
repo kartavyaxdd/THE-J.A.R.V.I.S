@@ -1,6 +1,7 @@
 import json
 import logging
 import time
+import urllib.parse
 from queue import Queue
 from typing import Dict, List, Optional, Tuple, Any
 
@@ -86,6 +87,20 @@ _FAST_ROUTES: List[Tuple[re.Pattern, str, bool]] = [
 
 # NLP is skipped for messages under this word count (simple/short messages)
 _NLP_SKIP_MAX_WORDS = 6
+_MOBILE_DEVICE_MARKERS = ("android", "iphone", "ipad", "ios", "mobile", "tablet")
+_URL_RE = re.compile(r"(https?://[^\s\]]+)", re.I)
+_YOUTUBE_SEARCH_RE = re.compile(
+    r"(?:open\s+)?(?:youtube|yt)\s+(?:and\s+)?search(?:\s+for)?\s+(?P<query>.+)$",
+    re.I,
+)
+_OPEN_URL_RE = re.compile(
+    r"^(?:open|launch|go\s+to|visit)\s+(?P<target>https?://\S+|www\.\S+)$",
+    re.I,
+)
+_TELEGRAM_SEND_RE = re.compile(
+    r"^(?:send|text|message)(?:\s+me)?\s+(?P<content>.+?)\s+(?:on|to)\s+telegram\??$",
+    re.I,
+)
 
 
 def _fast_route(text: str) -> Optional[Tuple[str, bool]]:
@@ -110,6 +125,46 @@ def _fast_route(text: str) -> Optional[Tuple[str, bool]]:
         if pattern.search(clean):
             return node, skip_nlp
     return None
+
+
+def _is_mobile_device(device_name: str) -> bool:
+    name = (device_name or "").strip().lower()
+    return any(marker in name for marker in _MOBILE_DEVICE_MARKERS)
+
+
+def _extract_mobile_open_url(user_request: str) -> Optional[str]:
+    text = (user_request or "").strip()
+    if not text:
+        return None
+
+    direct_match = _OPEN_URL_RE.match(text)
+    if direct_match:
+        target = direct_match.group("target").strip()
+        return f"https://{target}" if target.lower().startswith("www.") else target
+
+    query_match = _YOUTUBE_SEARCH_RE.search(text)
+    if query_match:
+        query = query_match.group("query").strip(" ?!.\"'")
+        if query:
+            encoded = urllib.parse.quote_plus(query)
+            return f"https://www.youtube.com/results?search_query={encoded}"
+
+    url_match = _URL_RE.search(text)
+    if url_match:
+        return url_match.group(1).strip()
+
+    return None
+
+
+def _extract_telegram_message(user_request: str) -> Optional[str]:
+    text = (user_request or "").strip()
+    if not text:
+        return None
+    match = _TELEGRAM_SEND_RE.match(text)
+    if not match:
+        return None
+    content = match.group("content").strip().strip("\"' ")
+    return content or None
 
 
 class AgentService:
@@ -329,6 +384,54 @@ class AgentService:
         except Exception:
             pass
 
+    def _finalize_immediate_response(
+        self,
+        session_id: str,
+        user_request: str,
+        assistant_response: str,
+        mode: str = "respond_only",
+        command: str = "",
+        execution: Optional[Dict[str, object]] = None,
+        learned_skill: Optional[Dict[str, object]] = None,
+        notify_on_complete: bool = False,
+    ) -> Dict[str, object]:
+        execution_payload = execution or {
+            "status": "skipped",
+            "reason": "",
+            "output": "",
+            "error": "",
+            "return_code": None,
+        }
+        channels: List[str] = []
+        if notify_on_complete:
+            notify_result = self.notification_service.send(
+                title="Jarvis task complete",
+                message=f"Status: {execution_payload.get('status')} | Request: {user_request[:140]}",
+            )
+            channels = notify_result.get("channels", [])
+
+        self.chat_service.add_message(session_id, "user", user_request)
+        self.chat_service.add_message(session_id, "assistant", assistant_response)
+
+        is_peak = False
+        try:
+            soul_result = self.chat_service._trigger_soul_updates(user_request, assistant_response)
+            is_peak = soul_result.get("is_peak", False)
+        except Exception as e:
+            logger.warning("Soul triggers failed in AgentService: %s", e)
+
+        self.chat_service.save_chat_session(session_id)
+        return {
+            "response": assistant_response,
+            "session_id": session_id,
+            "mode": mode,
+            "command": command,
+            "execution": execution_payload,
+            "learned_skill": learned_skill,
+            "is_peak": is_peak,
+            "notified_channels": channels,
+        }
+
     def _get_soul_context_cached(self) -> str:
         """Return soul context, using a short-lived cache to avoid recomputing on every message."""
         global _soul_cache
@@ -352,6 +455,91 @@ class AgentService:
         activity_queue: Optional[Queue] = None,
     ) -> Dict[str, object]:
         t0 = time.time()
+        device_name = self.chat_service.get_session_device_name(session_id)
+
+        mobile_open_url = _extract_mobile_open_url(user_request) if _is_mobile_device(device_name) else None
+        if mobile_open_url:
+            self._push_activity(
+                activity_queue,
+                "client_open",
+                "Opening that on your device...",
+                detail=mobile_open_url,
+            )
+            return self._finalize_immediate_response(
+                session_id=session_id,
+                user_request=user_request,
+                assistant_response=(
+                    f"Opening this on your device: [CLIENT_OPEN:{mobile_open_url}]\n\n"
+                    f"If it does not open automatically, use this link:\n{mobile_open_url}"
+                ),
+                mode="respond_only",
+                execution={
+                    "status": "ok",
+                    "reason": "client_open",
+                    "output": mobile_open_url,
+                    "error": "",
+                    "return_code": None,
+                },
+                notify_on_complete=notify_on_complete,
+            )
+
+        telegram_message = _extract_telegram_message(user_request)
+        if telegram_message:
+            if not self.tool_executor:
+                return self._finalize_immediate_response(
+                    session_id=session_id,
+                    user_request=user_request,
+                    assistant_response="Telegram sending is not available right now.",
+                    mode="run_tools",
+                    execution={
+                        "status": "error",
+                        "reason": "tool_unavailable",
+                        "output": "",
+                        "error": "Tool executor not configured",
+                        "return_code": None,
+                    },
+                    notify_on_complete=notify_on_complete,
+                )
+
+            self._push_activity(
+                activity_queue,
+                "tool_start",
+                "Sending that to Telegram...",
+                tool="send_to_telegram",
+                detail=telegram_message[:120],
+            )
+            tool_result = self.tool_executor.execute_tool(
+                "send_to_telegram",
+                {"mode": "text", "content": telegram_message},
+                approved=True,
+                activity_queue=activity_queue,
+            )
+            self._push_activity(
+                activity_queue,
+                "tool_done",
+                f"send_to_telegram: {tool_result.get('status', 'error')}",
+                tool="send_to_telegram",
+                detail=tool_result.get("error") or tool_result.get("output", ""),
+            )
+            assistant_response = (
+                f"Sent this to Telegram: {telegram_message}"
+                if tool_result.get("status") == "ok"
+                else f"I couldn't send that to Telegram: {tool_result.get('error') or 'unknown error'}"
+            )
+            return self._finalize_immediate_response(
+                session_id=session_id,
+                user_request=user_request,
+                assistant_response=assistant_response,
+                mode="run_tools",
+                execution={
+                    "status": tool_result.get("status", "error"),
+                    "reason": "send_to_telegram",
+                    "output": tool_result.get("output", ""),
+                    "error": tool_result.get("error", ""),
+                    "return_code": None,
+                },
+                notify_on_complete=notify_on_complete,
+            )
 
         # ── UNDO short-circuit (no LLM needed) ───────────────────────────
         if self.undo_service and self.undo_service.is_undo_intent(user_request):
