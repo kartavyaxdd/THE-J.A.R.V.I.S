@@ -1,0 +1,62 @@
+
+  <!DOCTYPE html>
+  <html lang="en">
+    <head>
+      <meta charset="UTF-8" />
+      <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+      <title>Create this design</title>
+      <script>
+        (function () {
+          if (typeof window === "undefined") {
+            return;
+          }
+          if (window.Capacitor && typeof window.Capacitor.triggerEvent === "function") {
+            return;
+          }
+
+          function createEvent(eventName, eventData) {
+            const doc = window.document;
+            if (!doc || typeof doc.createEvent !== "function") {
+              return null;
+            }
+            const event = doc.createEvent("Events");
+            event.initEvent(eventName, false, false);
+            if (eventData && typeof eventData === "object") {
+              Object.keys(eventData).forEach((key) => {
+                event[key] = eventData[key];
+              });
+            }
+            return event;
+          }
+
+          window.Capacitor = window.Capacitor || {};
+          window.Capacitor.triggerEvent = function (eventName, target, eventData) {
+            const doc = window.document;
+            const event = createEvent(eventName, eventData || {});
+            if (!event) {
+              return false;
+            }
+            if (target === "document" && doc && typeof doc.dispatchEvent === "function") {
+              return doc.dispatchEvent(event);
+            }
+            if (target === "window" && typeof window.dispatchEvent === "function") {
+              return window.dispatchEvent(event);
+            }
+            if (doc && typeof doc.querySelector === "function") {
+              const targetEl = doc.querySelector(target);
+              if (targetEl && typeof targetEl.dispatchEvent === "function") {
+                return targetEl.dispatchEvent(event);
+              }
+            }
+            return false;
+          };
+        })();
+      </script>
+    </head>
+
+    <body>
+      <div id="root"></div>
+      <script type="module" src="/src/main.tsx"></script>
+    </body>
+  </html>
+  

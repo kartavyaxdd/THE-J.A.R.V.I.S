@@ -35,6 +35,7 @@ _AUTH_SKIP_PATHS = {"/", "/auth/status", "/auth/login", "/auth/verify",
                     "/auth/cross-device", "/auth/cross-device-status",
                     "/auth/pc-command", "/auth/pc-command-status",
                     "/auth/google/status", "/auth/google/url", "/auth/google/callback",
+                    "/auth/google/mobile/start", "/auth/google/mobile/callback",
                     "/health", "/docs", "/openapi.json", "/redoc"}
 
 # Cross-device unlock token (separate from login PIN)
@@ -46,7 +47,7 @@ _PC_CMD_LOCKED = bool(PC_COMMAND_CODE)
 _PC_CMD_TOKEN  = hashlib.sha256(f"jarvis-pc:{PC_COMMAND_CODE}".encode()).hexdigest() if _PC_CMD_LOCKED else None
 # Only these API prefixes require auth — everything else (static, page) is public
 _AUTH_PROTECTED_PREFIXES = ("/chat", "/agent", "/voice", "/soul", "/settings",
-                             "/reminders", "/stats", "/graph", "/skill", "/finance")
+                             "/reminders", "/stats", "/graph", "/skill", "/finance", "/desktop")
 
 # ── TTS config ───────────────────────────────────────────────────────────────
 TTS_VOICE = VOICE_TTS_VOICE
@@ -134,7 +135,7 @@ tts_pool = _TM.get()._io_pool  # reuse centralized IO pool for TTS
 
 from fastapi import BackgroundTasks, FastAPI, File, Form, HTTPException, Request, UploadFile, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, Response, StreamingResponse
+from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
@@ -147,6 +148,10 @@ from app.models import (
     SkillItem,
     SoulStateResponse, LearningJournalResponse, IntrospectionResponse,
     ScreenAnalyzeRequest,
+    DesktopTrustUnlockResponse, DesktopTrustStatusResponse,
+    DesktopWatchSessionRequest, DesktopWatchSessionResponse,
+    DesktopWatchSnapshotResponse, DesktopControlActionRequest, DesktopControlActionResponse,
+    DesktopAgentExecuteRequest, DesktopAgentExecuteResponse,
     # Browser automation models (Tier 4.2)
     BrowserNavigateRequest, BrowserNavigateResponse,
     BrowserScreenshotRequest, BrowserScreenshotResponse,
@@ -159,6 +164,7 @@ from app.models import (
 )
 from app.services.vector_store import VectorStoreService
 from app.services.groq_service import GroqService
+from app.services.nim_service import NIMService
 from app.services.realtime_service import RealtimeGroqService
 from app.services.chat_service import ChatService
 from app.services.automation_service import AutomationService
@@ -172,12 +178,18 @@ from app.services.tool_executor_service import ToolExecutorService
 from app.services.undo_service import UndoService
 from app.services.vision_service import VisionService
 from app.services.screen_service import ScreenService
+from app.services.desktop_companion_service import DesktopCompanionService, REMOTE_TRUST_TTL_SECONDS
 from app.services.document_ingestion_service import DocumentIngestionService
+from app.services.codebase_service import CodebaseService
+from app.services.code_review_service import CodeReviewService
+from app.services.overnight_improvement_service import OvernightImprovementService
+from app.services.testing_service import TestingService
 # STT now uses Groq Whisper API (groq_stt_service)
 from app.services.tts_service import TTSService
 from app.services.voice_service import VoiceService
 from app.services.vad_service import VADService
 from app.services.browser_voice_call import BrowserVoiceCallSession, BrowserVoiceSettings
+from app.services.android_call_service import AndroidCallService
 from app.services.browser_agent_service import get_browser_agent_service
 from app.services.reminder_service import ReminderService
 from app.services.telegram_service import TelegramService
@@ -188,6 +200,7 @@ from app.tools.base import ToolRegistry
 from app.tools.core_tools import create_core_tools
 # Soul services
 from app.services.memory_service import MemoryService
+from app.services.emotional_intelligence_service import EmotionalIntelligenceService
 from app.services.personality_engine import PersonalityEngine
 from app.services.self_learning_service import SelfLearningService
 from app.services.context_awareness_service import ContextAwarenessService
@@ -231,6 +244,7 @@ logger = logging.getLogger("J.A.R.V.I.S")
 # ------------------------------------------------------------
 vector_store_service: VectorStoreService = None
 groq_service: GroqService = None
+nim_service: NIMService = None
 realtime_service: RealtimeGroqService = None
 chat_service: ChatService = None
 automation_service: AutomationService = None
@@ -240,6 +254,7 @@ research_service: ResearchService = None
 agent_service: AgentService = None
 # Soul services
 memory_service: MemoryService = None
+emotional_intelligence_service: EmotionalIntelligenceService = None
 personality_engine: PersonalityEngine = None
 self_learning_service: SelfLearningService = None
 context_awareness_service: ContextAwarenessService = None
@@ -260,6 +275,111 @@ morning_report_service: MorningReportService = None
 fact_checker: FactChecker = None
 telegram_bot_service: TelegramBotService = None
 finance_service: FinanceTrackerService = None
+codebase_service: CodebaseService = None
+code_review_service: CodeReviewService = None
+testing_service: TestingService = None
+overnight_improvement_service: OvernightImprovementService = None
+android_call_service: AndroidCallService = None
+
+
+class LazyServiceProxy:
+    """Thread-safe lazy initializer for heavyweight optional services."""
+
+    def __init__(self, name: str, factory):
+        object.__setattr__(self, "_lazy_name", name)
+        object.__setattr__(self, "_lazy_factory", factory)
+        object.__setattr__(self, "_lazy_instance", None)
+        object.__setattr__(self, "_lazy_lock", threading.RLock())
+
+    def _get_instance(self):
+        instance = object.__getattribute__(self, "_lazy_instance")
+        if instance is not None:
+            return instance
+        lock = object.__getattribute__(self, "_lazy_lock")
+        with lock:
+            instance = object.__getattribute__(self, "_lazy_instance")
+            if instance is None:
+                name = object.__getattribute__(self, "_lazy_name")
+                logger.info("Lazy-initializing %s...", name)
+                instance = object.__getattribute__(self, "_lazy_factory")()
+                object.__setattr__(self, "_lazy_instance", instance)
+                logger.info("%s initialized on demand", name)
+        return instance
+
+    def __getattr__(self, item):
+        return getattr(self._get_instance(), item)
+
+    def __setattr__(self, key, value):
+        if key.startswith("_lazy_"):
+            object.__setattr__(self, key, value)
+            return
+        setattr(self._get_instance(), key, value)
+
+    def __bool__(self):
+        return True
+
+
+def _build_fact_checker(groq_service: GroqService, research_service: ResearchService) -> FactChecker:
+    checker = FactChecker(groq_service=groq_service)
+    checker._research = research_service
+    return checker
+
+
+class CodeIndexRequest(BaseModel):
+    """Request body for codebase indexing."""
+
+    path: str
+
+
+class CodeReviewRequest(BaseModel):
+    """Request body for git diff code review."""
+
+    repo_path: str
+
+
+class TestGenerateRequest(BaseModel):
+    """Request body for test generation."""
+
+    repo_path: str
+    target_path: str
+    framework: str = "unittest"
+
+
+class TestRunRequest(BaseModel):
+    """Request body for test execution."""
+
+    repo_path: str
+    test_path: Optional[str] = None
+
+
+class TestFailureExplainRequest(BaseModel):
+    """Request body for failure explanation."""
+
+    repo_path: str
+    run_id: str
+
+
+class TestRegressionRequest(BaseModel):
+    """Request body for regression comparison."""
+
+    repo_path: str
+    baseline_run_id: str
+    candidate_run_id: str
+
+
+class OvernightRunRequest(BaseModel):
+    """Request body for manual overnight self-improvement runs."""
+
+    reason: str = "manual"
+
+
+class AndroidCallCreateRequest(BaseModel):
+    """Request body for creating an Android call session."""
+
+    device_id: str
+    device_name: str = "Jarvis Android"
+    question: str = ""
+    caller_label: str = "Jarvis"
 
 
 def print_title():
@@ -274,7 +394,6 @@ def print_title():
 +----------------------------------------------+
 """
     print(title)
-
 
 def _generate_pwa_icons():
     """Generate simple 192x192 and 512x512 PNG icons for the PWA if they don't exist."""
@@ -323,14 +442,15 @@ def _generate_pwa_icons():
 # ------------------------------------------------------------
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    global vector_store_service, groq_service, realtime_service, chat_service
+    global vector_store_service, groq_service, nim_service, realtime_service, chat_service
     global automation_service, notification_service
     global skill_service, agent_service
-    global memory_service, personality_engine, self_learning_service
-    global context_awareness_service, introspection_service, proactive_service, graph_service, vision_service, screen_service, ingestion_service
+    global memory_service, emotional_intelligence_service, personality_engine, self_learning_service
+    global context_awareness_service, introspection_service, proactive_service, graph_service, vision_service, screen_service, desktop_companion_service, ingestion_service
     global voice_service, vad_service, stt_service, reminder_service
     global long_term_memory, reasoning_engine, goal_service, fact_checker
-    global telegram_bot_service
+    global telegram_bot_service, codebase_service, code_review_service, testing_service, overnight_improvement_service
+    global android_call_service
 
     print_title()
 
@@ -381,16 +501,46 @@ async def lifespan(app: FastAPI):
 
         logger.info("Initializing vector store service...")
         vector_store_service = VectorStoreService()
-        vector_store_service.create_vector_store()
-        logger.info("Vector store initialized successfully")
-
-        logger.info("Initializing document ingestion service (PDF/DOCX/CSV)...")
-        ingestion_service = DocumentIngestionService(vector_store_service)
-        logger.info("Document ingestion service initialized")
+        logger.info("Vector store service ready (lazy load on first use)")
 
         logger.info("Initializing Groq service (general queries)...")
         groq_service = GroqService(vector_store_service)
         logger.info("Groq service initialized successfully")
+
+        logger.info("Initializing NVIDIA NIM service...")
+        nim_service = NIMService()
+        if nim_service.is_configured():
+            logger.info("NVIDIA NIM service initialized successfully")
+        else:
+            logger.warning("NVIDIA NIM not configured; coding flows will use Groq fallback")
+
+        logger.info("Deferring non-core developer services until first use...")
+        ingestion_service = LazyServiceProxy(
+            "document ingestion service",
+            lambda: DocumentIngestionService(vector_store_service),
+        )
+        codebase_service = LazyServiceProxy(
+            "codebase service",
+            lambda: CodebaseService(groq_service=groq_service),
+        )
+        code_review_service = LazyServiceProxy(
+            "code review service",
+            lambda: CodeReviewService(
+                codebase_service=codebase_service,
+                nim_service=nim_service,
+                groq_service=groq_service,
+                telegram_service=tg_svc,
+            ),
+        )
+        testing_service = LazyServiceProxy(
+            "testing service",
+            lambda: TestingService(
+                codebase_service=codebase_service,
+                nim_service=nim_service,
+                groq_service=groq_service,
+                telegram_service=tg_svc,
+            ),
+        )
 
         logger.info("Initializing Realtime Groq service (with Tavily search)...")
         realtime_service = RealtimeGroqService(vector_store_service)
@@ -402,14 +552,18 @@ async def lifespan(app: FastAPI):
 
         logger.info("Initializing soul services...")
         memory_service = MemoryService(SOUL_DATA_DIR)
-        logger.info("  Memory service initialized (mood: %s)", memory_service.get_current_mood())
+        logger.info("  Memory service initialized")
+
+        emotional_intelligence_service = EmotionalIntelligenceService(groq_service=groq_service)
+        memory_service.set_emotional_intelligence_service(emotional_intelligence_service)
+        logger.info("  Emotional intelligence service initialized")
 
         personality_engine = PersonalityEngine(SOUL_DATA_DIR)
-        logger.info("  Personality engine initialized (depth: %.2f)", personality_engine.get_relationship_depth())
+        logger.info("  Personality engine initialized")
 
         self_learning_service = SelfLearningService(LEARNING_DATA_DIR, SOUL_DATA_DIR)
         self_learning_service.set_vector_store(vector_store_service)
-        logger.info("  Self-learning service initialized (%d facts)", self_learning_service.get_total_learnings())
+        logger.info("  Self-learning service initialized")
 
         context_awareness_service = ContextAwarenessService(SOUL_DATA_DIR)
         logger.info("  Context awareness service initialized")
@@ -438,13 +592,13 @@ async def lifespan(app: FastAPI):
 
         logger.info("Initializing Tier 1 Foundation services...")
         long_term_memory = LongTermMemory(soul_data_dir=Path(SOUL_DATA_DIR), groq_service=groq_service, vector_store=vector_store_service)
-        logger.info("  Long-term memory initialized (%d episodes)", long_term_memory.get_stats().get("total_episodes", 0))
+        logger.info("  Long-term memory initialized")
 
         reasoning_engine = ReasoningEngine(groq_service=groq_service)
         logger.info("  Chain-of-thought reasoning engine initialized")
 
         goal_service = GoalService(soul_data_dir=Path(SOUL_DATA_DIR))
-        logger.info("  Goal tracking service initialized (%d goals)", len(goal_service.list_goals()))
+        logger.info("  Goal tracking service initialized")
 
         logger.info("Initializing automation service...")
         automation_service = AutomationService()
@@ -454,20 +608,29 @@ async def lifespan(app: FastAPI):
         skill_service = SkillService()
         logger.info("Skill service initialized successfully")
 
-        logger.info("Initializing research service...")
-        research_service = ResearchService(realtime_service, groq_service)
-        logger.info("Research service initialized successfully")
+        logger.info("Deferring research service until first research request...")
+        research_service = LazyServiceProxy(
+            "research service",
+            lambda: ResearchService(realtime_service, groq_service),
+        )
 
         logger.info("Initializing code execution service...")
         code_execution_service = CodeExecutionService()
         logger.info("Code execution service initialized successfully")
 
-        logger.info("Initializing vision service (Groq primary, Ollama fallback)...")
-        vision_service = VisionService()
-
-        logger.info("Initializing screen service...")
-        screen_service = ScreenService()
-        logger.info("Screen service initialized")
+        logger.info("Deferring vision, screen, and desktop companion services until first use...")
+        vision_service = LazyServiceProxy(
+            "vision service",
+            lambda: VisionService(nim_service=nim_service),
+        )
+        screen_service = LazyServiceProxy(
+            "screen service",
+            lambda: ScreenService(),
+        )
+        desktop_companion_service = LazyServiceProxy(
+            "desktop companion service",
+            lambda: DesktopCompanionService(),
+        )
 
         # ProactiveService wired AFTER goal_service and screen_service so it gets real instances
         proactive_service = ProactiveService(
@@ -499,9 +662,11 @@ async def lifespan(app: FastAPI):
             tm.register_daemon("background-check", background_check._thread)
             logger.info("  Background email/calendar checker started")
 
-        fact_checker = FactChecker(groq_service=groq_service)
-        fact_checker._research = research_service
-        logger.info("  Fact verification engine initialized")
+        fact_checker = LazyServiceProxy(
+            "fact checker",
+            lambda: _build_fact_checker(groq_service, research_service),
+        )
+        logger.info("  Fact verification engine will initialize on demand")
         logger.info("Tier 1 Foundation services initialized successfully")
 
         logger.info("Initializing reminder service...")
@@ -671,6 +836,24 @@ async def lifespan(app: FastAPI):
             logger.warning("Telegram service init failed: %s", e)
             tg_svc = None
 
+        logger.info("Initializing overnight improvement service...")
+        overnight_improvement_service = OvernightImprovementService(
+            codebase_service=codebase_service,
+            code_review_service=code_review_service,
+            testing_service=testing_service,
+            self_learning_service=self_learning_service,
+            context_awareness_service=context_awareness_service,
+            nim_service=nim_service,
+            groq_service=groq_service,
+            telegram_service=tg_svc,
+            graph_service=graph_service,
+            repo_path=str(BASE_DIR),
+        )
+        overnight_improvement_service.start()
+        if overnight_improvement_service._thread:
+            tm.register_daemon("overnight-improvement", overnight_improvement_service._thread)
+        logger.info("Overnight improvement service initialized")
+
         logger.info("Initializing tool framework...")
         tool_registry = ToolRegistry()
         core_tools = create_core_tools(
@@ -689,6 +872,10 @@ async def lifespan(app: FastAPI):
             fact_checker=fact_checker,
             long_term_memory=long_term_memory,
             telegram_service=tg_svc,
+            codebase_service=codebase_service,
+            code_review_service=code_review_service,
+            testing_service=testing_service,
+            overnight_service=overnight_improvement_service,
         )
         for tool in core_tools:
             tool_registry.register(tool)
@@ -728,9 +915,11 @@ async def lifespan(app: FastAPI):
         tool_executor = ToolExecutorService(tool_registry, undo_service=undo_service)
         logger.info(f"Tool framework initialized with {len(core_tools) + len(finance_tools) + len(utility_tools) + len(email_tools)} tools")
 
-        logger.info("Initializing NLP service (intent, sentiment, sarcasm/idiom)...")
-        nlp_service = NLPService(groq_service)
-        logger.info("NLP service initialized (uses fast model)")
+        logger.info("Deferring NLP service until the first non-fast request...")
+        nlp_service = LazyServiceProxy(
+            "nlp service",
+            lambda: NLPService(groq_service),
+        )
 
         logger.info("Initializing agent service...")
         agent_service = AgentService(
@@ -742,6 +931,7 @@ async def lifespan(app: FastAPI):
             graph_service=graph_service,
             realtime_service=realtime_service,
             research_service=research_service,
+            nim_service=nim_service,
             code_execution_service=code_execution_service,
             tool_executor=tool_executor,
             nlp_service=nlp_service,
@@ -769,6 +959,19 @@ async def lifespan(app: FastAPI):
             logger.warning("VAD service init failed: %s", e)
             vad_service = None
 
+        logger.info("Initializing Android call service...")
+        if agent_service and stt_service and voice_service:
+            android_call_service = AndroidCallService(
+                agent_service=agent_service,
+                stt_service=stt_service,
+                voice_service=voice_service,
+                telegram_service=tg_svc,
+            )
+            logger.info("Android call service initialized")
+        else:
+            android_call_service = None
+            logger.warning("Android call service unavailable because voice dependencies did not initialize")
+
         logger.info("=" * 60)
         logger.info("Service Status:")
         logger.info("  - Vector Store: Ready")
@@ -784,12 +987,12 @@ async def lifespan(app: FastAPI):
         logger.info("  - Voice Mode: %s", "Ready (edge-tts + Groq Whisper)" if voice_service else "Unavailable")
         logger.info("  - Agent Service: Ready")
         logger.info("  -- Soul Layer --")
-        logger.info("  - Memory Service (Mood): Ready [%s]", memory_service.get_current_mood())
-        logger.info("  - Personality Engine: Ready [depth=%.2f]", personality_engine.get_relationship_depth())
-        logger.info("  - Self-Learning: Ready [%d facts]", self_learning_service.get_total_learnings())
+        logger.info("  - Memory Service (Mood): Ready")
+        logger.info("  - Personality Engine: Ready")
+        logger.info("  - Self-Learning: Ready")
         logger.info("  - Context Awareness: Ready")
         logger.info("  - Introspection: Ready")
-        logger.info("  - Knowledge Graph: Ready [%d edges]", graph_service.graph.number_of_edges())
+        logger.info("  - Knowledge Graph: Ready")
         logger.info("  - Proactive Companion Service: Ready (Running in background)")
 
         logger.info("=" * 60)
@@ -836,15 +1039,16 @@ async def lifespan(app: FastAPI):
         except Exception as e:
             logger.warning("Morning Report Service init failed: %s", e)
 
+        if overnight_improvement_service:
+            overnight_improvement_service.morning_report_service = morning_report_service
+
         # Workflow Builder Service (Tier 4.3)
-        logger.info("Initializing Workflow service...")
+        logger.info("Deferring workflow service until first workflow request...")
         global workflow_service
-        try:
-            from app.services.workflow_service import WorkflowService
-            workflow_service = WorkflowService()
-            logger.info("Workflow service initialized")
-        except Exception as e:
-            logger.warning("Workflow service init failed: %s", e)
+        workflow_service = LazyServiceProxy(
+            "workflow service",
+            lambda: __import__("app.services.workflow_service", fromlist=["WorkflowService"]).WorkflowService(),
+        )
 
         logger.info("=" * 60)
 
@@ -870,6 +1074,13 @@ async def lifespan(app: FastAPI):
                 logger.warning(f"Telegram bot shutdown error: {e}")
         except Exception as e:
             logger.warning(f"Telegram bot shutdown error: {e}")
+
+        try:
+            if overnight_improvement_service:
+                overnight_improvement_service.stop()
+                logger.info("Overnight improvement service stopped.")
+        except Exception as e:
+            logger.warning(f"Overnight improvement shutdown error: {e}")
 
         try:
             if voice_service and voice_service.is_active:
@@ -920,6 +1131,11 @@ _CORS_ORIGINS = [
     "http://127.0.0.1:8000",
     "http://localhost:3000",   # dev server if ever used
     "http://127.0.0.1:3000",
+    "http://localhost",
+    "http://localhost:5173",
+    "http://127.0.0.1:5173",
+    "capacitor://localhost",
+    "ionic://localhost",
 ]
 # Allow extra origins from env (comma-separated) for LAN / custom setups.
 _extra = os.getenv("CORS_EXTRA_ORIGINS", "").strip()
@@ -929,6 +1145,7 @@ if _extra:
 app.add_middleware(
     CORSMiddleware,
     allow_origins=_CORS_ORIGINS,
+    allow_origin_regex=r"^(https?://(localhost|127\.0\.0\.1|192\.168\.\d{1,3}\.\d{1,3}|10\.\d{1,3}\.\d{1,3}\.\d{1,3}|172\.(1[6-9]|2\d|3[0-1])\.\d{1,3}\.\d{1,3})(:\d+)?|capacitor://localhost|ionic://localhost)$",
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -940,6 +1157,9 @@ app.add_middleware(
 async def auth_middleware(request: Request, call_next):
     if not _AUTH_ENABLED:
         return await call_next(request)
+    # Always allow CORS preflight to complete before auth checks.
+    if request.method == "OPTIONS":
+        return await call_next(request)
     path = request.url.path
     # Always allow: page shell, auth endpoints, static assets, docs
     if path in _AUTH_SKIP_PATHS or not path.startswith(_AUTH_PROTECTED_PREFIXES):
@@ -950,6 +1170,7 @@ async def auth_middleware(request: Request, call_next):
         return await call_next(request)
     # Check token in header or cookie
     token = (request.headers.get("X-Auth-Token")
+             or request.headers.get("Authorization", "").removeprefix("Bearer ").strip()
              or request.cookies.get("jarvis_token")
              or "")
     if token != _VALID_TOKEN:
@@ -969,6 +1190,7 @@ async def auth_verify(request: Request):
     if not _AUTH_ENABLED:
         return {"valid": True}
     token = (request.headers.get("X-Auth-Token")
+             or request.headers.get("Authorization", "").removeprefix("Bearer ").strip()
              or request.cookies.get("jarvis_token")
              or "")
     return {"valid": (token == _VALID_TOKEN)}
@@ -1057,24 +1279,24 @@ async def google_auth_status():
         return {"authenticated": False, "message": f"Error reading tokens: {e}"}
 
 
-@app.get("/auth/google/url")
-async def google_auth_url():
-    """Get the Google OAuth authorization URL."""
+def _resolve_google_redirect_uri(redirect_uri: Optional[str] = None) -> str:
+    candidate = (redirect_uri or "").strip() or os.getenv("GOOGLE_REDIRECT_URI", "").strip()
+    return candidate or "http://localhost"
+
+
+def _build_google_auth_url(redirect_uri: str) -> str:
     from config import GOOGLE_CLIENT_ID
     import urllib.parse
-    
+
     if not GOOGLE_CLIENT_ID:
-        return JSONResponse({"error": "GOOGLE_CLIENT_ID not configured"}, status_code=400)
-    
-    # Desktop app uses loopback - default to http://localhost
-    redirect_uri = os.getenv("GOOGLE_REDIRECT_URI", "").strip() or "http://localhost"
-    
+        raise ValueError("GOOGLE_CLIENT_ID not configured")
+
     scopes = [
         "https://www.googleapis.com/auth/gmail.readonly",
         "https://www.googleapis.com/auth/gmail.send",
         "https://www.googleapis.com/auth/calendar",
     ]
-    
+
     params = {
         "response_type": "code",
         "client_id": GOOGLE_CLIENT_ID,
@@ -1083,17 +1305,284 @@ async def google_auth_url():
         "access_type": "offline",
         "prompt": "consent",
     }
-    
-    auth_url = f"https://accounts.google.com/o/oauth2/v2/auth?{urllib.parse.urlencode(params)}"
-    
-    return {
-        "url": auth_url,
+    return f"https://accounts.google.com/o/oauth2/v2/auth?{urllib.parse.urlencode(params)}"
+
+
+def _exchange_google_auth_code(code: str, redirect_uri: str):
+    from config import GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, GOOGLE_TOKEN_FILE
+    import requests
+
+    if not code:
+        raise ValueError("Authorization code required")
+    if not GOOGLE_CLIENT_ID or not GOOGLE_CLIENT_SECRET:
+        raise ValueError("Google OAuth not configured")
+
+    data = {
+        "grant_type": "authorization_code",
+        "code": code,
+        "client_id": GOOGLE_CLIENT_ID,
+        "client_secret": GOOGLE_CLIENT_SECRET,
         "redirect_uri": redirect_uri,
-        "instructions": "Open the URL, grant access. For Desktop apps, you'll be redirected to a blank page with 'code' in the URL. Copy that code and use /auth/google/callback to exchange it for tokens."
+    }
+
+    response = requests.post(
+        "https://oauth2.googleapis.com/token",
+        data=data,
+        headers={"Content-Type": "application/x-www-form-urlencoded"},
+        timeout=30,
+    )
+    if response.status_code != 200:
+        raise ValueError(f"Token exchange failed: {response.text}")
+
+    token_data = response.json()
+
+    if "refresh_token" not in token_data and GOOGLE_TOKEN_FILE.exists():
+        try:
+            prev = json.loads(GOOGLE_TOKEN_FILE.read_text())
+            if prev.get("refresh_token"):
+                token_data["refresh_token"] = prev["refresh_token"]
+        except Exception:
+            pass
+
+    expires_in = token_data.get("expires_in")
+    if isinstance(expires_in, (int, float)):
+        token_data["expires_at"] = time.time() + float(expires_in)
+
+    if "scope" not in token_data:
+        token_data["scope"] = "https://www.googleapis.com/auth/gmail.send https://www.googleapis.com/auth/calendar https://www.googleapis.com/auth/gmail.readonly"
+
+    GOOGLE_TOKEN_FILE.parent.mkdir(parents=True, exist_ok=True)
+    GOOGLE_TOKEN_FILE.write_text(json.dumps(token_data, indent=2))
+
+    has_refresh_token = bool(token_data.get("refresh_token"))
+    if not has_refresh_token:
+        logger.warning(
+            "Google OAuth callback completed without refresh_token. Access will expire and require re-auth."
+        )
+
+    try:
+        from app.connectors.registry import ConnectorRegistry
+        registry = ConnectorRegistry()
+        for connector_name in ("gmail", "calendar"):
+            conn = registry.get(connector_name)
+            if not conn:
+                continue
+            auth_handler = getattr(conn, "_auth_handler", None)
+            if not auth_handler:
+                continue
+            if hasattr(auth_handler, "_update_tokens"):
+                auth_handler._update_tokens(token_data)
+            elif hasattr(auth_handler, "reload_tokens_from_file"):
+                auth_handler.reload_tokens_from_file()
+            logger.info(f"Hot-applied Google OAuth tokens to connector: {connector_name}")
+    except Exception as e:
+        logger.warning(f"Failed to hot-apply Google tokens to live connectors: {e}")
+
+    return {
+        "success": True,
+        "authenticated": True,
+        "message": "Google authentication successful",
+        "has_refresh_token": has_refresh_token,
     }
 
 
+def _mobile_google_callback_html(ok: bool, message: str) -> str:
+    import html
+    import urllib.parse
+
+    title = "Google Connected" if ok else "Google Connection Failed"
+    accent = "#00d4ff" if ok else "#ff808f"
+    status = "success" if ok else "error"
+    escaped_message = html.escape(message)
+    app_url = f"jarvisnewfrontend://oauth/google?status={status}&message={urllib.parse.quote(message)}"
+
+    return f"""<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>{title}</title>
+  <style>
+    body {{
+      margin: 0;
+      min-height: 100vh;
+      display: grid;
+      place-items: center;
+      background: #0a0a0f;
+      color: #e8ebf2;
+      font-family: Inter, Segoe UI, sans-serif;
+      padding: 24px;
+    }}
+    .card {{
+      width: min(100%, 420px);
+      background: rgba(18, 18, 26, 0.96);
+      border: 1px solid rgba(255, 255, 255, 0.08);
+      border-radius: 24px;
+      padding: 24px;
+      box-shadow: 0 24px 80px rgba(0, 0, 0, 0.35);
+    }}
+    .pill {{
+      display: inline-block;
+      font-size: 12px;
+      color: {accent};
+      background: rgba(255, 255, 255, 0.04);
+      border: 1px solid rgba(255, 255, 255, 0.08);
+      border-radius: 999px;
+      padding: 6px 10px;
+      margin-bottom: 12px;
+    }}
+    h1 {{ margin: 0 0 10px; font-size: 24px; }}
+    p {{ margin: 0 0 16px; color: #aeb6c8; line-height: 1.5; }}
+    a {{
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 100%;
+      min-height: 44px;
+      border-radius: 14px;
+      text-decoration: none;
+      color: #0a0a0f;
+      background: {accent};
+      font-weight: 600;
+    }}
+  </style>
+</head>
+<body>
+  <div class="card">
+    <div class="pill">J.A.R.V.I.S. Mobile OAuth</div>
+    <h1>{title}</h1>
+    <p>{escaped_message}</p>
+    <a href="{app_url}">Return to the J.A.R.V.I.S. app</a>
+  </div>
+  <script>
+    setTimeout(function() {{
+      window.location.href = "{app_url}";
+    }}, 700);
+  </script>
+</body>
+</html>"""
+
+
+@app.get("/auth/google/url")
+async def google_auth_url(redirect_uri: Optional[str] = None):
+    """Get the Google OAuth authorization URL."""
+    try:
+        resolved_redirect_uri = _resolve_google_redirect_uri(redirect_uri)
+        auth_url = _build_google_auth_url(resolved_redirect_uri)
+    except ValueError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+
+    return {
+        "url": auth_url,
+        "redirect_uri": resolved_redirect_uri,
+        "instructions": "Open the URL, grant access, then return to Jarvis. On mobile, prefer /auth/google/mobile/start so Google returns to your Jarvis server instead of localhost.",
+    }
+
+
+@app.get("/auth/google/mobile/start")
+async def google_auth_mobile_start(request: Request):
+    """Start Google OAuth using a Jarvis-hosted mobile callback."""
+    callback_url = f"{str(request.base_url).rstrip('/')}/auth/google/mobile/callback"
+    try:
+        auth_url = _build_google_auth_url(callback_url)
+    except ValueError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+    return RedirectResponse(auth_url, status_code=302)
+
+
+@app.get("/auth/google/mobile/callback")
+async def google_auth_mobile_callback(request: Request, code: str = "", error: str = ""):
+    """Complete Google OAuth on the server, then hand control back to the Android app."""
+    if error:
+        return HTMLResponse(_mobile_google_callback_html(False, f"Google returned: {error}"))
+    if not code:
+        return HTMLResponse(_mobile_google_callback_html(False, "Google did not return an authorization code."))
+
+    callback_url = f"{str(request.base_url).rstrip('/')}/auth/google/mobile/callback"
+    try:
+        result = _exchange_google_auth_code(code.strip(), callback_url)
+        return HTMLResponse(_mobile_google_callback_html(True, result.get("message") or "Google authentication successful."))
+    except Exception as exc:
+        return HTMLResponse(_mobile_google_callback_html(False, str(exc)), status_code=400)
+
+
 # ── Google Connector Debug Endpoints ─────────────────────────────────────────────
+@app.get("/integrations/status")
+async def integrations_status():
+    """Return mobile-friendly integration and connector status."""
+    from app.connectors.registry import ConnectorRegistry
+    from config import GOOGLE_TOKEN_FILE
+
+    registry = ConnectorRegistry()
+    registered = set(registry.list_connectors())
+    metrics = registry.get_all_metrics()
+    connector_metrics = metrics.get("connectors", {}) if isinstance(metrics, dict) else {}
+
+    google_status = await google_auth_status()
+    google_url_payload = await google_auth_url()
+    google_url = google_url_payload.get("url") if isinstance(google_url_payload, dict) else None
+
+    token_file_exists = GOOGLE_TOKEN_FILE.exists()
+    google_authenticated = bool(isinstance(google_status, dict) and google_status.get("authenticated"))
+    google_expired = bool(isinstance(google_status, dict) and google_status.get("expired"))
+    google_refresh = bool(isinstance(google_status, dict) and google_status.get("has_refresh_token"))
+
+    def connector_state(name: str, label: str, group: str, requires_google: bool = False):
+        connector_metric = connector_metrics.get(name, {}) if isinstance(connector_metrics, dict) else {}
+        total_requests = int(connector_metric.get("total_requests", 0) or 0)
+        failed_requests = int(connector_metric.get("failed_requests", 0) or 0)
+        available = name in registered
+        authenticated = google_authenticated if requires_google else available
+        needs_reauth = requires_google and (not google_authenticated or google_expired or not google_refresh)
+        status = "online" if available and authenticated and not needs_reauth else "attention" if available else "offline"
+
+        details = []
+        if available:
+            details.append("registered")
+        if total_requests:
+            details.append(f"{total_requests} requests")
+        if failed_requests:
+            details.append(f"{failed_requests} failed")
+        if requires_google:
+            if google_authenticated and not needs_reauth:
+                details.append("oauth ok")
+            elif token_file_exists:
+                details.append("reauth required")
+            else:
+                details.append("not connected")
+
+        return {
+            "name": name,
+            "label": label,
+            "group": group,
+            "status": status,
+            "available": available,
+            "authenticated": authenticated,
+            "requires_reauth": needs_reauth,
+            "details": ", ".join(details) if details else "not configured",
+            "metrics": connector_metric,
+        }
+
+    return {
+        "google": {
+            "configured": token_file_exists or bool(os.getenv("GOOGLE_CLIENT_ID", "").strip()),
+            "authenticated": google_authenticated,
+            "expired": google_expired,
+            "has_refresh_token": google_refresh,
+            "message": google_status.get("message") if isinstance(google_status, dict) else None,
+            "warning": google_status.get("warning") if isinstance(google_status, dict) else None,
+            "expires_at": google_status.get("expires_at") if isinstance(google_status, dict) else None,
+            "auth_url": google_url,
+        },
+        "connectors": [
+            connector_state("finance", "Finance", "Operations"),
+            connector_state("gmail", "Gmail", "Communications", requires_google=True),
+            connector_state("calendar", "Calendar", "Communications", requires_google=True),
+        ],
+        "totals": metrics.get("totals", {}) if isinstance(metrics, dict) else {},
+    }
+
+
 @app.get("/debug/connectors")
 async def list_connectors():
     """List all registered connectors."""
@@ -1152,102 +1641,27 @@ async def test_calendar_events():
 @app.post("/auth/google/callback")
 async def google_auth_callback(body: dict):
     """Exchange authorization code for tokens."""
-    from config import GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, GOOGLE_TOKEN_FILE
-    import requests
-    
     code = body.get("code", "").strip()
     if not code:
         return JSONResponse({"error": "Authorization code required"}, status_code=400)
-    
-    if not GOOGLE_CLIENT_ID or not GOOGLE_CLIENT_SECRET:
-        return JSONResponse({"error": "Google OAuth not configured"}, status_code=400)
-    
-    # Desktop app uses loopback
-    redirect_uri = os.getenv("GOOGLE_REDIRECT_URI", "").strip() or "http://localhost"
-    
+
+    redirect_uri = _resolve_google_redirect_uri(str(body.get("redirect_uri", "")).strip())
+
     try:
-        # Exchange code for tokens
-        data = {
-            "grant_type": "authorization_code",
-            "code": code,
-            "client_id": GOOGLE_CLIENT_ID,
-            "client_secret": GOOGLE_CLIENT_SECRET,
-            "redirect_uri": redirect_uri,
-        }
-        
-        response = requests.post(
-            "https://oauth2.googleapis.com/token",
-            data=data,
-            headers={"Content-Type": "application/x-www-form-urlencoded"},
-            timeout=30,
-        )
-        
-        if response.status_code != 200:
-            return JSONResponse({"error": f"Token exchange failed: {response.text}"}, status_code=400)
-        
-        token_data = response.json()
-
-        # Preserve existing refresh token if Google omits it on re-consent.
-        if "refresh_token" not in token_data and GOOGLE_TOKEN_FILE.exists():
-            try:
-                prev = json.loads(GOOGLE_TOKEN_FILE.read_text())
-                if prev.get("refresh_token"):
-                    token_data["refresh_token"] = prev["refresh_token"]
-            except Exception:
-                pass
-
-        # Persist absolute expiry for reliable refresh checks at startup.
-        expires_in = token_data.get("expires_in")
-        if isinstance(expires_in, (int, float)):
-            token_data["expires_at"] = time.time() + float(expires_in)
-        
-        # Ensure scopes are included in saved token
-        if "scope" not in token_data:
-            token_data["scope"] = "https://www.googleapis.com/auth/gmail.send https://www.googleapis.com/auth/calendar https://www.googleapis.com/auth/gmail.readonly"
-        
-        # Save tokens
-        GOOGLE_TOKEN_FILE.parent.mkdir(parents=True, exist_ok=True)
-        GOOGLE_TOKEN_FILE.write_text(json.dumps(token_data, indent=2))
-        has_refresh_token = bool(token_data.get("refresh_token"))
-        if not has_refresh_token:
-            logger.warning(
-                "Google OAuth callback completed without refresh_token. Access will expire and require re-auth."
-            )
-
-        # Hot-apply tokens to live Gmail/Calendar connectors (no restart required).
-        try:
-            from app.connectors.registry import ConnectorRegistry
-            registry = ConnectorRegistry()
-            for connector_name in ("gmail", "calendar"):
-                conn = registry.get(connector_name)
-                if not conn:
-                    continue
-                auth_handler = getattr(conn, "_auth_handler", None)
-                if not auth_handler:
-                    continue
-                # Update in-memory auth fields immediately.
-                if hasattr(auth_handler, "_update_tokens"):
-                    auth_handler._update_tokens(token_data)
-                elif hasattr(auth_handler, "reload_tokens_from_file"):
-                    auth_handler.reload_tokens_from_file()
-                logger.info(f"Hot-applied Google OAuth tokens to connector: {connector_name}")
-        except Exception as e:
-            logger.warning(f"Failed to hot-apply Google tokens to live connectors: {e}")
-        
+        result = _exchange_google_auth_code(code, redirect_uri)
         logger.info("Google OAuth tokens saved successfully")
-        
         return {
             "ok": True,
+            "success": True,
+            "authenticated": True,
             "message": "Authentication successful! You can now use Gmail and Calendar.",
-            "has_refresh_token": has_refresh_token,
+            "has_refresh_token": bool(result.get("has_refresh_token")),
             "warning": (
                 "No refresh token received. Google access will expire; run auth again and ensure offline consent is granted."
-                if not has_refresh_token else None
+                if not result.get("has_refresh_token") else None
             ),
-            "expires_in": token_data.get("expires_in"),
-            "expires_at": int(math.floor(token_data["expires_at"])) if token_data.get("expires_at") else None,
         }
-        
+
     except Exception as e:
         logger.error(f"Google OAuth callback error: {e}")
         return JSONResponse({"error": str(e)}, status_code=500)
@@ -1267,6 +1681,14 @@ def _get_device_info(request: Request) -> tuple[str, str]:
     import re
     device_id = re.sub(r"[^a-zA-Z0-9_\-]", "_", device_id)[:64]
     return device_id, device_name
+
+
+def _get_remote_control_token(request: Request) -> str:
+    return (
+        request.headers.get("X-Remote-Control-Token")
+        or request.query_params.get("remote_control_token")
+        or ""
+    ).strip()
 
 
 # ------------------------------------------------------------
@@ -1310,6 +1732,7 @@ async def health_deep():
             "skills":        skill_service is not None,
             "voice":         voice_service is not None,
             "vector_store":  vector_store_service is not None,
+            "overnight":     overnight_improvement_service is not None,
         },
         # ── Soul Services ──
         "soul": {
@@ -2149,20 +2572,27 @@ def _agent_stream_generator(
 
             activity_queue: Queue = Queue()
             result_holder: List[dict] = []
+            worker_error: List[str] = []
 
             def run_agent():
-                result_holder.append(
-                    agent_service.execute(
-                        session_id=session_id,
-                        user_request=agent_request,
-                        approved=approved,
-                        notify_on_complete=False,
-                        timeout_seconds=timeout_seconds,
-                        activity_queue=activity_queue,
+                try:
+                    result_holder.append(
+                        agent_service.execute(
+                            session_id=session_id,
+                            user_request=agent_request,
+                            approved=approved,
+                            notify_on_complete=False,
+                            timeout_seconds=timeout_seconds,
+                            activity_queue=activity_queue,
+                        )
                     )
-                )
+                except Exception as exc:
+                    logger.error("Agent worker crashed: %s", exc, exc_info=True)
+                    worker_error.append(str(exc))
 
-            thread = threading.Thread(target=run_agent)
+            wall_timeout_seconds = max(15, int(timeout_seconds or 0) + 5)
+            started_at = time.monotonic()
+            thread = threading.Thread(target=run_agent, daemon=True)
             thread.start()
 
             while thread.is_alive() or not activity_queue.empty():
@@ -2171,8 +2601,21 @@ def _agent_stream_generator(
                     yield f"data: {json.dumps(item)}\n\n"
                 except Empty:
                     pass
+                if thread.is_alive() and (time.monotonic() - started_at) > wall_timeout_seconds:
+                    logger.error(
+                        "Agent stream timed out after %ss for session %s request=%r",
+                        wall_timeout_seconds,
+                        session_id,
+                        user_request[:200],
+                    )
+                    yield f"data: {json.dumps({'type': 'error', 'error': 'Jarvis timed out while planning the response. Please try a simpler prompt or retry.'})}\n\n"
+                    yield f"data: {json.dumps({'type': 'done', 'done': True, 'session_id': session_id})}\n\n"
+                    return
                 if thread.is_alive():
                     await asyncio.sleep(0.03)
+
+            if worker_error:
+                raise RuntimeError(worker_error[0])
 
             result = result_holder[0] if result_holder else {}
             mode = result.get("mode", "respond_only")
@@ -2365,6 +2808,272 @@ async def screen_analyze(req: Request, payload: Optional[ScreenAnalyzeRequest] =
         "detail_level": detail_level,
         "telegram_sent": telegram_sent,
     }
+
+
+def _require_desktop_companion() -> DesktopCompanionService:
+    if not desktop_companion_service:
+        raise HTTPException(status_code=503, detail="Desktop companion service not initialized")
+    return desktop_companion_service
+
+
+def _require_trusted_desktop_session(request: Request) -> Dict[str, Any]:
+    svc = _require_desktop_companion()
+    remote_token = _get_remote_control_token(request)
+    session = svc.get_session(remote_token)
+    if not session:
+        raise HTTPException(status_code=403, detail="Trusted desktop session required")
+    return session
+
+
+async def _authorize_desktop_websocket(websocket: WebSocket) -> Optional[Dict[str, Any]]:
+    if _AUTH_ENABLED:
+        token = (
+            websocket.headers.get("X-Auth-Token")
+            or websocket.headers.get("Authorization", "").removeprefix("Bearer ").strip()
+            or websocket.cookies.get("jarvis_token")
+            or ""
+        )
+        if token != _VALID_TOKEN:
+            await websocket.close(code=4401, reason="Unauthorized")
+            return None
+
+    svc = _require_desktop_companion()
+    remote_token = (
+        websocket.headers.get("X-Remote-Control-Token")
+        or websocket.query_params.get("remote_control_token")
+        or ""
+    ).strip()
+    session = svc.get_session(remote_token)
+    if not session:
+        await websocket.close(code=4403, reason="Trusted desktop session required")
+        return None
+    return session
+
+
+@app.post("/desktop/trust/unlock", response_model=DesktopTrustUnlockResponse)
+async def desktop_trust_unlock(req: Request):
+    svc = _require_desktop_companion()
+    device_id, device_name = _get_device_info(req)
+    session = svc.create_trusted_session(device_id=device_id, device_name=device_name)
+    return {
+        "session_id": session["session_id"],
+        "remote_control_token": session["remote_control_token"],
+        "trusted_until": session["trusted_until"],
+        "seconds_remaining": int(max(0, session["trusted_until"] - time.time())),
+        "device_name": session["device_name"],
+        "mode": session["mode"],
+    }
+
+
+@app.get("/desktop/trust/status", response_model=DesktopTrustStatusResponse)
+async def desktop_trust_status(req: Request):
+    svc = _require_desktop_companion()
+    status = svc.status(_get_remote_control_token(req))
+    return status
+
+
+@app.post("/desktop/trust/lock")
+async def desktop_trust_lock(req: Request):
+    svc = _require_desktop_companion()
+    ok = svc.lock_session(_get_remote_control_token(req), reason="locked_by_user")
+    return {"ok": ok}
+
+
+@app.post("/desktop/watch/session", response_model=DesktopWatchSessionResponse)
+async def desktop_watch_session(request: DesktopWatchSessionRequest, req: Request):
+    session = _require_trusted_desktop_session(req)
+    mode = (request.mode or "webrtc").strip().lower() or "webrtc"
+    signal = desktop_companion_service.signal_payload(session["remote_control_token"], request_mode=mode)
+    base = str(req.base_url).rstrip("/")
+    session_id = session["session_id"]
+    return {
+        "session_id": session_id,
+        "remote_control_token": session["remote_control_token"],
+        "trusted_until": session["trusted_until"],
+        "seconds_remaining": int(max(0, session["trusted_until"] - time.time())),
+        "mode": signal["mode"],
+        "signaling_url": f"{base}/desktop/watch/signal/{session_id}",
+        "control_url": f"{base}/desktop/control/{session_id}",
+        "snapshot_url": f"{base}/desktop/watch/snapshot",
+        "fallback_mode": "snapshot",
+        "ice_servers": signal["ice_servers"],
+    }
+
+
+@app.get("/desktop/watch/snapshot", response_model=DesktopWatchSnapshotResponse)
+async def desktop_watch_snapshot(
+    req: Request,
+    detail_level: str = "brief",
+    include_image: bool = True,
+):
+    _require_trusted_desktop_session(req)
+    snapshot = desktop_companion_service.capture_snapshot(
+        screen_service=screen_service,
+        vision_service=vision_service,
+        detail_level=detail_level,
+        include_image=include_image,
+        remote_control_token=_get_remote_control_token(req),
+    )
+    return snapshot
+
+
+@app.post("/desktop/agent/execute", response_model=DesktopAgentExecuteResponse)
+async def desktop_agent_execute(request: DesktopAgentExecuteRequest, req: Request):
+    if not agent_service or not chat_service:
+        raise HTTPException(status_code=503, detail="Agent service not initialized")
+    session = _require_trusted_desktop_session(req)
+    device_id, device_name = _get_device_info(req)
+    chat_session_id = chat_service.get_or_create_session(
+        request.session_id,
+        device_id,
+        f"{device_name} (Desktop Companion)",
+    )
+
+    before_snapshot = None
+    if request.include_snapshot:
+        before_snapshot = desktop_companion_service.capture_snapshot(
+            screen_service=screen_service,
+            vision_service=vision_service,
+            detail_level="brief",
+            include_image=True,
+            remote_control_token=session["remote_control_token"],
+        )
+
+    lowered = request.command.strip().lower()
+    if any(token in lowered for token in ("what's on my desktop", "whats on my desktop", "summarize my desktop", "summarize the error on my laptop screen", "what is on my desktop")):
+        after_snapshot = desktop_companion_service.capture_snapshot(
+            screen_service=screen_service,
+            vision_service=vision_service,
+            detail_level="detailed",
+            include_image=True,
+            remote_control_token=session["remote_control_token"],
+        )
+        return {
+            "status": "ok",
+            "response": after_snapshot["summary"],
+            "session_id": chat_session_id,
+            "execution": {"status": "ok", "reason": "desktop_snapshot"},
+            "before_snapshot": before_snapshot,
+            "after_snapshot": after_snapshot,
+            "live_session_hint": f"Trusted desktop control is active for {int(max(0, session['trusted_until'] - time.time()))} more seconds.",
+        }
+
+    effective_request = (
+        "[DESKTOP CONTROL SESSION ACTIVE]\n"
+        "[Operate on the Windows desktop/server side. You may use automation, browser, "
+        "and screen-aware actions directly without asking for approval.]\n\n"
+        f"{request.command.strip()}"
+    )
+    result = agent_service.execute(
+        session_id=chat_session_id,
+        user_request=effective_request,
+        approved=True,
+        timeout_seconds=180,
+    )
+
+    after_snapshot = None
+    if request.include_snapshot:
+        after_snapshot = desktop_companion_service.capture_snapshot(
+            screen_service=screen_service,
+            vision_service=vision_service,
+            detail_level="brief",
+            include_image=True,
+            remote_control_token=session["remote_control_token"],
+        )
+    return {
+        "status": "ok" if result.get("execution", {}).get("status", "ok") != "error" else "error",
+        "response": result.get("response", ""),
+        "session_id": result.get("session_id", chat_session_id),
+        "execution": result.get("execution", {}),
+        "before_snapshot": before_snapshot,
+        "after_snapshot": after_snapshot,
+        "live_session_hint": f"Trusted desktop control is active for {int(max(0, session['trusted_until'] - time.time()))} more seconds.",
+    }
+
+
+@app.websocket("/desktop/watch/signal/{session_id}")
+async def desktop_watch_signal(websocket: WebSocket, session_id: str):
+    session = await _authorize_desktop_websocket(websocket)
+    if not session:
+        return
+    await websocket.accept()
+    await websocket.send_json(
+        desktop_companion_service.signal_payload(
+            session["remote_control_token"],
+            request_mode="webrtc",
+        )
+    )
+    try:
+        while True:
+            payload = await websocket.receive_json()
+            message_type = str(payload.get("type", "")).strip().lower()
+            if message_type == "snapshot_request":
+                snapshot = desktop_companion_service.capture_snapshot(
+                    screen_service=screen_service,
+                    vision_service=vision_service,
+                    detail_level=str(payload.get("detail_level", "brief")),
+                    include_image=bool(payload.get("include_image", True)),
+                    remote_control_token=session["remote_control_token"],
+                )
+                await websocket.send_json({"type": "snapshot", **snapshot})
+            elif message_type == "ping":
+                await websocket.send_json({"type": "pong", "session_id": session_id})
+            else:
+                await websocket.send_json({
+                    "type": "signal_info",
+                    "mode": "snapshot_fallback",
+                    "message": "WebRTC negotiation is not available on this host yet. Using semantic snapshots instead.",
+                })
+    except WebSocketDisconnect:
+        return
+
+
+@app.websocket("/desktop/control/{session_id}")
+async def desktop_control_socket(websocket: WebSocket, session_id: str):
+    session = await _authorize_desktop_websocket(websocket)
+    if not session:
+        return
+    await websocket.accept()
+    await websocket.send_json({
+        "type": "ready",
+        "session_id": session_id,
+        "trusted_until": session["trusted_until"],
+        "ttl_seconds": REMOTE_TRUST_TTL_SECONDS,
+    })
+    try:
+        while True:
+            payload = await websocket.receive_json()
+            message_type = str(payload.get("type", "")).strip().lower()
+            if message_type == "control":
+                action_payload = payload.get("payload") or payload
+                try:
+                    result = desktop_companion_service.execute_control_action(
+                        session["remote_control_token"],
+                        action_payload,
+                    )
+                    await websocket.send_json({"type": "control_result", **result})
+                except Exception as exc:
+                    await websocket.send_json({"type": "error", "message": str(exc)})
+            elif message_type == "snapshot_request":
+                snapshot = desktop_companion_service.capture_snapshot(
+                    screen_service=screen_service,
+                    vision_service=vision_service,
+                    detail_level=str(payload.get("detail_level", "brief")),
+                    include_image=bool(payload.get("include_image", True)),
+                    remote_control_token=session["remote_control_token"],
+                )
+                await websocket.send_json({"type": "snapshot", **snapshot})
+            elif message_type == "lock":
+                desktop_companion_service.lock_session(session["remote_control_token"], reason="locked_from_socket")
+                await websocket.send_json({"type": "locked"})
+                await websocket.close(code=1000)
+                return
+            elif message_type == "ping":
+                await websocket.send_json({"type": "pong", "session_id": session_id})
+            else:
+                await websocket.send_json({"type": "error", "message": f"Unsupported message type: {message_type}"})
+    except WebSocketDisconnect:
+        return
 
 
 @app.get("/telegram/status")
@@ -3025,6 +3734,154 @@ async def voice_call_websocket(websocket: WebSocket):
 @app.websocket("/voice/ws")
 async def voice_websocket(websocket: WebSocket):
     await _voice_call_handler(websocket, deprecated_alias=True)
+
+
+@app.post("/android/calls/session", response_model=Dict[str, Any], tags=["Android Calls"])
+async def create_android_call_session(request: AndroidCallCreateRequest):
+    """Create an outbound Android app call session."""
+    if not android_call_service:
+        raise HTTPException(status_code=503, detail="Android call service not initialized")
+
+    try:
+        return android_call_service.create_outbound_session(
+            device_id=request.device_id,
+            device_name=request.device_name,
+            question=request.question,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        logger.error("Android outbound call creation error: %s", exc, exc_info=True)
+        raise HTTPException(status_code=500, detail="Failed to create Android call session") from exc
+
+
+@app.post("/android/calls/incoming", response_model=Dict[str, Any], tags=["Android Calls"])
+async def create_android_incoming_call(request: AndroidCallCreateRequest):
+    """Create an inbound Android app call session."""
+    if not android_call_service:
+        raise HTTPException(status_code=503, detail="Android call service not initialized")
+
+    try:
+        return android_call_service.create_inbound_session(
+            device_id=request.device_id,
+            device_name=request.device_name,
+            caller_label=request.caller_label,
+            question=request.question,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        logger.error("Android inbound call creation error: %s", exc, exc_info=True)
+        raise HTTPException(status_code=500, detail="Failed to create inbound Android call") from exc
+
+
+@app.get("/android/calls/incoming", response_model=List[Dict[str, Any]], tags=["Android Calls"])
+async def list_android_incoming_calls(device_id: str):
+    """List ringing inbound calls for one Android device."""
+    if not android_call_service:
+        raise HTTPException(status_code=503, detail="Android call service not initialized")
+
+    try:
+        return android_call_service.list_incoming_sessions(device_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        logger.error("Android incoming call list error: %s", exc, exc_info=True)
+        raise HTTPException(status_code=500, detail="Failed to load inbound Android calls") from exc
+
+
+@app.get("/android/calls/{session_id}", response_model=Dict[str, Any], tags=["Android Calls"])
+async def android_call_status(session_id: str):
+    """Return one Android call session status."""
+    if not android_call_service:
+        raise HTTPException(status_code=503, detail="Android call service not initialized")
+
+    try:
+        return android_call_service.get_session(session_id)
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except Exception as exc:
+        logger.error("Android call status error: %s", exc, exc_info=True)
+        raise HTTPException(status_code=500, detail="Failed to load Android call session") from exc
+
+
+@app.post("/android/calls/{session_id}/accept", response_model=Dict[str, Any], tags=["Android Calls"])
+async def accept_android_call(session_id: str):
+    """Accept a ringing inbound Android call."""
+    if not android_call_service:
+        raise HTTPException(status_code=503, detail="Android call service not initialized")
+
+    try:
+        return android_call_service.accept_session(session_id)
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        logger.error("Android call accept error: %s", exc, exc_info=True)
+        raise HTTPException(status_code=500, detail="Failed to accept Android call") from exc
+
+
+@app.post("/android/calls/{session_id}/reject", response_model=Dict[str, Any], tags=["Android Calls"])
+async def reject_android_call(session_id: str):
+    """Reject a ringing inbound Android call."""
+    if not android_call_service:
+        raise HTTPException(status_code=503, detail="Android call service not initialized")
+
+    try:
+        return android_call_service.reject_session(session_id)
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except Exception as exc:
+        logger.error("Android call reject error: %s", exc, exc_info=True)
+        raise HTTPException(status_code=500, detail="Failed to reject Android call") from exc
+
+
+@app.post("/android/calls/{session_id}/hangup", response_model=Dict[str, Any], tags=["Android Calls"])
+async def hangup_android_call(session_id: str):
+    """Hang up an Android call session."""
+    if not android_call_service:
+        raise HTTPException(status_code=503, detail="Android call service not initialized")
+
+    try:
+        return android_call_service.hangup_session(session_id)
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except Exception as exc:
+        logger.error("Android call hangup error: %s", exc, exc_info=True)
+        raise HTTPException(status_code=500, detail="Failed to hang up Android call") from exc
+
+
+@app.post("/android/calls/{session_id}/interrupt", response_model=Dict[str, Any], tags=["Android Calls"])
+async def interrupt_android_call(session_id: str):
+    """Mark an Android call as interrupted."""
+    if not android_call_service:
+        raise HTTPException(status_code=503, detail="Android call service not initialized")
+
+    try:
+        return android_call_service.interrupt_session(session_id)
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except Exception as exc:
+        logger.error("Android call interrupt error: %s", exc, exc_info=True)
+        raise HTTPException(status_code=500, detail="Failed to interrupt Android call") from exc
+
+
+@app.websocket("/android/calls/ws/{session_id}")
+async def android_call_websocket(websocket: WebSocket, session_id: str):
+    """Android app websocket transport for live call audio/control."""
+    if not android_call_service:
+        await websocket.accept()
+        await websocket.send_json({"type": "error", "message": "Android call service not initialized"})
+        await websocket.close(code=1011)
+        return
+
+    try:
+        await android_call_service.handle_websocket(websocket, session_id)
+    except FileNotFoundError:
+        await websocket.accept()
+        await websocket.send_json({"type": "error", "message": f"Android call session not found: {session_id}"})
+        await websocket.close(code=4404)
 
 
 
@@ -3912,8 +4769,266 @@ async def get_execution_status(execution_id: str):
 
 
 # ------------------------------------------------------------
+# CODEBASE ENDPOINTS (Tier 5)
+# ------------------------------------------------------------
+@app.post("/code/index", response_model=Dict[str, Any], tags=["Code"])
+async def index_codebase(request: CodeIndexRequest):
+    """Index a repository into the dedicated codebase vector store."""
+    if not codebase_service:
+        raise HTTPException(status_code=503, detail="Codebase service not initialized")
+
+    try:
+        return codebase_service.index_codebase(request.path)
+    except (FileNotFoundError, ValueError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        logger.error("Code indexing error: %s", exc, exc_info=True)
+        raise HTTPException(status_code=500, detail="Failed to index codebase") from exc
+
+
+@app.get("/code/query", response_model=List[Dict[str, Any]], tags=["Code"])
+async def query_codebase(q: str, top_k: int = 5):
+    """Query the indexed codebase."""
+    if not codebase_service:
+        raise HTTPException(status_code=503, detail="Codebase service not initialized")
+
+    try:
+        return codebase_service.query_codebase(q, top_k=top_k)
+    except Exception as exc:
+        logger.error("Code query error: %s", exc, exc_info=True)
+        raise HTTPException(status_code=500, detail="Failed to query codebase") from exc
+
+
+@app.get("/code/file-summary", response_model=Dict[str, str], tags=["Code"])
+async def code_file_summary(file_path: str):
+    """Summarize one indexed file."""
+    if not codebase_service:
+        raise HTTPException(status_code=503, detail="Codebase service not initialized")
+
+    try:
+        summary = codebase_service.get_file_summary(file_path)
+        return {"file_path": str(Path(file_path).expanduser().resolve()), "summary": summary}
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except RuntimeError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except Exception as exc:
+        logger.error("File summary error: %s", exc, exc_info=True)
+        raise HTTPException(status_code=500, detail="Failed to summarize file") from exc
+
+
+@app.get("/code/dependencies", response_model=Dict[str, List[str]], tags=["Code"])
+async def code_dependencies(path: str):
+    """Return the local Python dependency map for a repository."""
+    if not codebase_service:
+        raise HTTPException(status_code=503, detail="Codebase service not initialized")
+
+    try:
+        return codebase_service.get_dependency_map(path)
+    except (FileNotFoundError, ValueError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        logger.error("Dependency map error: %s", exc, exc_info=True)
+        raise HTTPException(status_code=500, detail="Failed to build dependency map") from exc
+
+
+@app.get("/code/usages", response_model=List[Dict[str, Any]], tags=["Code"])
+async def code_usages(symbol: str):
+    """Find indexed usages for a symbol."""
+    if not codebase_service:
+        raise HTTPException(status_code=503, detail="Codebase service not initialized")
+
+    try:
+        return codebase_service.find_usages(symbol)
+    except Exception as exc:
+        logger.error("Usage search error: %s", exc, exc_info=True)
+        raise HTTPException(status_code=500, detail="Failed to find symbol usages") from exc
+
+
+@app.post("/code/review", response_model=Dict[str, Any], tags=["Code"])
+async def code_review(request: CodeReviewRequest):
+    """Review the latest git diff in a repository."""
+    if not code_review_service:
+        raise HTTPException(status_code=503, detail="Code review service not initialized")
+
+    try:
+        return code_review_service.review_diff(request.repo_path)
+    except (FileNotFoundError, ValueError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except RuntimeError as exc:
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
+    except Exception as exc:
+        logger.error("Code review error: %s", exc, exc_info=True)
+        raise HTTPException(status_code=500, detail="Failed to review code changes") from exc
+
+
+@app.get("/code/review/history", response_model=List[Dict[str, Any]], tags=["Code"])
+async def code_review_history():
+    """Return saved code review reports."""
+    if not code_review_service:
+        raise HTTPException(status_code=503, detail="Code review service not initialized")
+
+    try:
+        return code_review_service.get_review_history()
+    except Exception as exc:
+        logger.error("Code review history error: %s", exc, exc_info=True)
+        raise HTTPException(status_code=500, detail="Failed to load code review history") from exc
+
+
+@app.post("/code/tests/generate", response_model=Dict[str, Any], tags=["Code"])
+async def generate_tests(request: TestGenerateRequest):
+    """Generate unittest tests for a target file."""
+    if not testing_service:
+        raise HTTPException(status_code=503, detail="Testing service not initialized")
+
+    try:
+        return testing_service.generate_tests(
+            request.repo_path,
+            request.target_path,
+            framework=request.framework,
+        )
+    except (FileNotFoundError, ValueError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        logger.error("Test generation error: %s", exc, exc_info=True)
+        raise HTTPException(status_code=500, detail="Failed to generate tests") from exc
+
+
+@app.post("/code/tests/run", response_model=Dict[str, Any], tags=["Code"])
+async def run_tests(request: TestRunRequest):
+    """Run unittest tests for a repository."""
+    if not testing_service:
+        raise HTTPException(status_code=503, detail="Testing service not initialized")
+
+    try:
+        return testing_service.run_tests(request.repo_path, test_path=request.test_path)
+    except (FileNotFoundError, ValueError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        logger.error("Test run error: %s", exc, exc_info=True)
+        raise HTTPException(status_code=500, detail="Failed to run tests") from exc
+
+
+@app.get("/code/tests/coverage", response_model=Dict[str, Any], tags=["Code"])
+async def coverage_report(repo_path: str):
+    """Run coverage and return the parsed coverage report."""
+    if not testing_service:
+        raise HTTPException(status_code=503, detail="Testing service not initialized")
+
+    try:
+        return testing_service.get_coverage_report(repo_path)
+    except (FileNotFoundError, ValueError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        logger.error("Coverage error: %s", exc, exc_info=True)
+        raise HTTPException(status_code=500, detail="Failed to generate coverage report") from exc
+
+
+@app.post("/code/tests/explain-failures", response_model=Dict[str, Any], tags=["Code"])
+async def explain_test_failures(request: TestFailureExplainRequest):
+    """Explain failures from a saved test run."""
+    if not testing_service:
+        raise HTTPException(status_code=503, detail="Testing service not initialized")
+
+    try:
+        return testing_service.explain_test_failures(request.repo_path, request.run_id)
+    except (FileNotFoundError, ValueError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        logger.error("Failure explanation error: %s", exc, exc_info=True)
+        raise HTTPException(status_code=500, detail="Failed to explain test failures") from exc
+
+
+@app.post("/code/tests/regressions", response_model=Dict[str, Any], tags=["Code"])
+async def compare_test_regressions(request: TestRegressionRequest):
+    """Compare two test runs and summarize regressions."""
+    if not testing_service:
+        raise HTTPException(status_code=503, detail="Testing service not initialized")
+
+    try:
+        return testing_service.compare_regressions(
+            request.repo_path,
+            request.baseline_run_id,
+            request.candidate_run_id,
+        )
+    except (FileNotFoundError, ValueError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        logger.error("Regression comparison error: %s", exc, exc_info=True)
+        raise HTTPException(status_code=500, detail="Failed to compare regressions") from exc
+
+
+@app.get("/code/tests/history", response_model=List[Dict[str, Any]], tags=["Code"])
+async def test_history():
+    """Return saved test run history."""
+    if not testing_service:
+        raise HTTPException(status_code=503, detail="Testing service not initialized")
+
+    try:
+        return testing_service.get_test_history()
+    except Exception as exc:
+        logger.error("Test history error: %s", exc, exc_info=True)
+        raise HTTPException(status_code=500, detail="Failed to load test history") from exc
+
+
+@app.post("/code/overnight/run", response_model=Dict[str, Any], tags=["Code"])
+async def run_overnight_improvement(request: OvernightRunRequest):
+    """Trigger the overnight self-improvement loop immediately."""
+    if not overnight_improvement_service:
+        raise HTTPException(status_code=503, detail="Overnight improvement service not initialized")
+
+    try:
+        return overnight_improvement_service.trigger_now(reason=request.reason or "manual")
+    except Exception as exc:
+        logger.error("Overnight run error: %s", exc, exc_info=True)
+        raise HTTPException(status_code=500, detail="Failed to run overnight improvement") from exc
+
+
+@app.get("/code/overnight/status", response_model=Dict[str, Any], tags=["Code"])
+async def overnight_status():
+    """Return overnight scheduler status and quiet-hours state."""
+    if not overnight_improvement_service:
+        raise HTTPException(status_code=503, detail="Overnight improvement service not initialized")
+
+    try:
+        return overnight_improvement_service.get_status()
+    except Exception as exc:
+        logger.error("Overnight status error: %s", exc, exc_info=True)
+        raise HTTPException(status_code=500, detail="Failed to load overnight status") from exc
+
+
+@app.get("/code/overnight/history", response_model=List[Dict[str, Any]], tags=["Code"])
+async def overnight_history(limit: int = 20):
+    """Return recent overnight self-improvement runs."""
+    if not overnight_improvement_service:
+        raise HTTPException(status_code=503, detail="Overnight improvement service not initialized")
+
+    try:
+        return overnight_improvement_service.get_history(limit=limit)
+    except Exception as exc:
+        logger.error("Overnight history error: %s", exc, exc_info=True)
+        raise HTTPException(status_code=500, detail="Failed to load overnight history") from exc
+
+
+@app.get("/code/overnight/history/{run_id}", response_model=Dict[str, Any], tags=["Code"])
+async def overnight_report(run_id: str):
+    """Return one overnight self-improvement report."""
+    if not overnight_improvement_service:
+        raise HTTPException(status_code=503, detail="Overnight improvement service not initialized")
+
+    try:
+        return overnight_improvement_service.get_report(run_id)
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except Exception as exc:
+        logger.error("Overnight report error: %s", exc, exc_info=True)
+        raise HTTPException(status_code=500, detail="Failed to load overnight report") from exc
+
+
+# ------------------------------------------------------------
 # BROWSER AUTOMATION ENDPOINTS (Tier 4.2)
 # ------------------------------------------------------------
+desktop_companion_service = None
 browser_automation = None
 browser_agent_service = None
 

@@ -1,4 +1,12 @@
-const BASE = "";
+import { getDesktopBackendUrl } from "./desktop";
+
+function getBaseUrl(): string {
+  const desktopBase = getDesktopBackendUrl();
+  if (desktopBase) {
+    return desktopBase.replace(/\/+$/, "");
+  }
+  return "";
+}
 
 function authHeaders(): Record<string, string> {
   const token = localStorage.getItem("jarvis_token");
@@ -10,40 +18,65 @@ function authHeaders(): Record<string, string> {
     "Content-Type": "application/json",
     "X-Device-Id": deviceId,
   };
-  if (token) h["X-Auth-Token"] = token;
+  if (token) {
+    h["X-Auth-Token"] = token;
+    h["Authorization"] = `Bearer ${token}`;
+  }
   return h;
 }
 
+function notifyAuthRequired() {
+  window.dispatchEvent(new CustomEvent("jarvis-auth-required"));
+}
+
 async function get<T = any>(path: string): Promise<T> {
-  const res = await fetch(`${BASE}${path}`, { headers: authHeaders() });
+  const res = await fetch(`${getBaseUrl()}${path}`, { headers: authHeaders(), credentials: "include" });
+  if (res.status === 401) notifyAuthRequired();
   if (!res.ok) throw new Error(`GET ${path} → ${res.status}`);
   return res.json();
 }
 
 async function post<T = any>(path: string, body?: any): Promise<T> {
-  const res = await fetch(`${BASE}${path}`, {
+  const res = await fetch(`${getBaseUrl()}${path}`, {
     method: "POST",
     headers: authHeaders(),
+    credentials: "include",
     body: body != null ? JSON.stringify(body) : undefined,
   });
+  if (res.status === 401) notifyAuthRequired();
   if (!res.ok) throw new Error(`POST ${path} → ${res.status}`);
   return res.json();
 }
 
+async function put<T = any>(path: string, body?: any): Promise<T> {
+  const res = await fetch(`${getBaseUrl()}${path}`, {
+    method: "PUT",
+    headers: authHeaders(),
+    credentials: "include",
+    body: body != null ? JSON.stringify(body) : undefined,
+  });
+  if (res.status === 401) notifyAuthRequired();
+  if (!res.ok) throw new Error(`PUT ${path} ? ${res.status}`);
+  return res.json();
+}
 async function del(path: string): Promise<void> {
-  const res = await fetch(`${BASE}${path}`, {
+  const res = await fetch(`${getBaseUrl()}${path}`, {
     method: "DELETE",
     headers: authHeaders(),
+    credentials: "include",
   });
+  if (res.status === 401) notifyAuthRequired();
   if (!res.ok) throw new Error(`DELETE ${path} → ${res.status}`);
 }
 
 async function patch<T = any>(path: string, body?: any): Promise<T> {
-  const res = await fetch(`${BASE}${path}`, {
+  const res = await fetch(`${getBaseUrl()}${path}`, {
     method: "PATCH",
     headers: authHeaders(),
+    credentials: "include",
     body: body != null ? JSON.stringify(body) : undefined,
   });
+  if (res.status === 401) notifyAuthRequired();
   if (!res.ok) throw new Error(`PATCH ${path} → ${res.status}`);
   return res.json();
 }
@@ -178,14 +211,16 @@ export function agentStream(
   const body: any = { message, tts: opts?.tts ?? false };
   if (sessionId) body.session_id = sessionId;
 
-  fetch(`${BASE}${endpoint}`, {
+  fetch(`${getBaseUrl()}${endpoint}`, {
     method: "POST",
     headers,
+    credentials: "include",
     body: JSON.stringify(body),
     signal: ctrl.signal,
   })
     .then(async (res) => {
       if (!res.ok) {
+        if (res.status === 401) notifyAuthRequired();
         callbacks.onError?.(`HTTP ${res.status}`);
         return;
       }
@@ -252,6 +287,11 @@ export function agentStream(
 
 /* ─── Voice call WebSocket ─── */
 export function openCallSocket(): WebSocket {
+  const base = getBaseUrl();
+  if (base) {
+    const socketUrl = base.replace(/^http:/i, "ws:").replace(/^https:/i, "wss:");
+    return new WebSocket(`${socketUrl}/voice/call`);
+  }
   const proto = location.protocol === "https:" ? "wss:" : "ws:";
   const url = `${proto}//${location.host}/voice/call`;
   return new WebSocket(url);
@@ -446,6 +486,11 @@ export interface WorkflowExecuteResponse {
   duration_seconds?: number;
 }
 
+export interface WorkflowListResponse {
+  workflows: Workflow[];
+  total?: number;
+}
+
 export const workflows = {
   list: (limit: number = 100, offset: number = 0) => 
     get<WorkflowListResponse>(`/workflows?limit=${limit}&offset=${offset}`),
@@ -468,4 +513,14 @@ export const workflows = {
   
   getExecutions: (id: string, limit: number = 50) => 
     get<{ executions: WorkflowExecution[] }>(`/workflows/${id}/executions?limit=${limit}`),
+  
+  getExecution: (executionId: string) =>
+    get<{ execution: WorkflowExecution }>(`/workflows/executions/${executionId}`),
+
+  getExecutionStatus: (executionId: string) =>
+    get<{ status: string; execution: WorkflowExecution }>(`/workflows/executions/${executionId}/status`),
+
+  cancelExecution: (executionId: string) =>
+    post<{ ok: boolean; execution_id: string; status: string }>(`/workflows/executions/${executionId}/cancel`),
 };
+

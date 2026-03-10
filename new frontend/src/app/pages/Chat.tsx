@@ -25,7 +25,10 @@ import {
   Monitor,
 } from "lucide-react";
 import { agentStream, chatSessions, type AgentStreamCallbacks, emailDrafts, type EmailDraft, settings as settingsApi } from "@/lib/api";
+import { copyText as copyToDesktopClipboard } from "@/lib/desktop";
+import { useAuth } from "@/lib/auth";
 import { EmailDraftModal } from "../components/EmailDraftModal";
+import { JarvisOrb, type JarvisOrbState } from "../components/JarvisOrb";
 import { VoiceCallManager, type VoiceRuntimeState } from "@/lib/voiceCallManager";
 
 interface ThinkingStep {
@@ -89,6 +92,45 @@ function confidenceToNum(c: string): number {
   return 50;
 }
 
+const orbThinkingSteps = new Set([
+  "routing",
+  "routed",
+  "thinking",
+  "searching",
+  "remembering",
+  "generating",
+  "synthesizing",
+]);
+
+const orbActionSteps = new Set([
+  "tool_chain",
+  "tool_chain_done",
+  "tool_start",
+  "tool_done",
+  "automation",
+  "automation_done",
+  "code",
+  "code_done",
+  "executing",
+  "analyzing_screen",
+]);
+
+function resolveOrbState(
+  voiceState: VoiceRuntimeState,
+  isTyping: boolean,
+  currentActivityType: string | null,
+  orbError: string | null,
+): JarvisOrbState {
+  if (orbError) return "error";
+  if (voiceState === "speaking") return "speaking";
+  if (voiceState === "listening" || voiceState === "wake" || voiceState === "idle") return "listening";
+  if (voiceState === "processing" || voiceState === "reconnecting") return "thinking";
+  if (currentActivityType && orbActionSteps.has(currentActivityType)) return "acting";
+  if (currentActivityType && orbThinkingSteps.has(currentActivityType)) return "thinking";
+  if (isTyping) return "thinking";
+  return "idle";
+}
+
 /* ═══════════════════════════════════════════
    Sub-components
    ═══════════════════════════════════════════ */
@@ -99,9 +141,12 @@ function MessageBubble({ message }: { message: ChatMessage }) {
   const isUser = message.role === "user";
 
   const copyText = () => {
-    navigator.clipboard.writeText(message.content);
-    setCopied(true);
-    setTimeout(() => setCopied(false), 2000);
+    void copyToDesktopClipboard(message.content)
+      .then(() => {
+        setCopied(true);
+        setTimeout(() => setCopied(false), 2000);
+      })
+      .catch(() => undefined);
   };
 
   const renderContent = (text: string) => {
@@ -285,6 +330,7 @@ function ActivityBanner({ text }: { text: string }) {
    ═══════════════════════════════════════════ */
 
 export function Chat() {
+  const { checked, required, authenticated } = useAuth();
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [input, setInput] = useState("");
   const [mode, setMode] = useState<ChatMode>("general");
@@ -294,6 +340,9 @@ export function Chat() {
   const [voiceState, setVoiceState] = useState<VoiceRuntimeState>("off");
   const [attachedImage, setAttachedImage] = useState<string | null>(null);
   const [currentActivity, setCurrentActivity] = useState<string | null>(null);
+  const [currentActivityType, setCurrentActivityType] = useState<string | null>(null);
+  const [orbError, setOrbError] = useState<string | null>(null);
+  const [orbPulseKey, setOrbPulseKey] = useState(0);
   const [sessionId, setSessionId] = useState<string | null>(null);
   const [showHistory, setShowHistory] = useState(false);
   const [sessions, setSessions] = useState<SessionInfo[]>([]);
@@ -343,6 +392,10 @@ export function Chat() {
     currentAudioRef.current = null;
     audioQueueRef.current = [];
     playingRef.current = false;
+  }, []);
+
+  const triggerOrbPulse = useCallback(() => {
+    setOrbPulseKey((prev) => prev + 1);
   }, []);
 
   const scrollToBottom = useCallback(() => {
@@ -466,9 +519,17 @@ export function Chat() {
     pendingTextRef.current = "";
     pendingThinkingRef.current = [];
     pendingActivityRef.current = null;
+    setCurrentActivity(null);
+    setCurrentActivityType(null);
+    setOrbError(null);
   }, []);
 
   const sendMessage = (text?: string) => {
+    if (required && checked && !authenticated) {
+      window.dispatchEvent(new CustomEvent("jarvis-auth-required"));
+      return;
+    }
+
     const content = text || input.trim();
     if (!content && !attachedImage) return;
 
@@ -484,6 +545,9 @@ export function Chat() {
     setAttachedImage(null);
     setIsTyping(true);
     setCurrentActivity(null);
+    setCurrentActivityType("thinking");
+    setOrbError(null);
+    triggerOrbPulse();
 
     if (textareaRef.current) textareaRef.current.style.height = "auto";
 
@@ -494,17 +558,22 @@ export function Chat() {
     const callbacks: AgentStreamCallbacks = {
       onActivity(step, message) {
         setCurrentActivity(message);
+        setCurrentActivityType(step);
         pendingActivityRef.current = { type: step, text: message };
+        triggerOrbPulse();
       },
       onThinking(title, content, confidence) {
         pendingThinkingRef.current = [
           ...pendingThinkingRef.current,
           { id: `t-${Date.now()}-${Math.random()}`, title, content, confidence: confidenceToNum(confidence) },
         ];
+        setCurrentActivityType("thinking");
+        triggerOrbPulse();
       },
       onChunk(chunk) {
         setIsTyping(false);
         setCurrentActivity(null);
+        setCurrentActivityType(null);
         pendingTextRef.current += chunk;
         const txt = pendingTextRef.current;
         const steps = [...pendingThinkingRef.current];
@@ -524,6 +593,7 @@ export function Chat() {
         const audio = new Audio(`data:audio/mp3;base64,${base64}`);
         audioQueueRef.current.push(audio);
         if (!playingRef.current) playNextAudio();
+        triggerOrbPulse();
       },
       onMetadata(_mode, sid) {
         if (sid) setSessionId(sid);
@@ -532,6 +602,8 @@ export function Chat() {
         if (sid) setSessionId(sid);
         setIsTyping(false);
         setCurrentActivity(null);
+        setCurrentActivityType(null);
+        setOrbError(null);
         setMessages((prev) =>
           prev.map((m) => (m.id === "streaming" ? { ...m, id: `a-${Date.now()}` } : m))
         );
@@ -539,6 +611,9 @@ export function Chat() {
       onError(msg) {
         setIsTyping(false);
         setCurrentActivity(null);
+        setCurrentActivityType(null);
+        setOrbError(msg);
+        triggerOrbPulse();
         setMessages((prev) => [
           ...prev.filter((m) => m.id !== "streaming"),
           { id: `err-${Date.now()}`, role: "assistant", content: `⚠ Error: ${msg}`, timestamp: new Date() },
@@ -553,6 +628,9 @@ export function Chat() {
   };
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
+    if (required && checked && !authenticated) {
+      return;
+    }
     if (e.key === "Enter" && !e.shiftKey) {
       e.preventDefault();
       sendMessage();
@@ -602,6 +680,7 @@ export function Chat() {
   };
 
   const hasMessages = messages.length > 0;
+  const orbState = resolveOrbState(voiceState, isTyping, currentActivityType, orbError);
 
   const toggleVoiceCall = async () => {
     if (micActive) {
@@ -611,12 +690,16 @@ export function Chat() {
       setMicActive(false);
       setVoiceState("off");
       setCurrentActivity(null);
+      setOrbError(null);
       return;
     }
 
     const mgr = new VoiceCallManager({
       onState: (s) => {
         setVoiceState(s);
+        if (s !== "error") {
+          setOrbError(null);
+        }
         if (s === "idle") setCurrentActivity("Listening for wake word…");
         else if (s === "wake") setCurrentActivity("Wake word detected.");
         else if (s === "listening") setCurrentActivity("Listening…");
@@ -630,6 +713,7 @@ export function Chat() {
           voiceManagerRef.current?.stop();
           voiceManagerRef.current = null;
         }
+        triggerOrbPulse();
       },
       onEvent: (ev) => {
         if (ev.type === "final_transcript" && ev.text && !ev.deduped) {
@@ -637,15 +721,18 @@ export function Chat() {
             ...prev,
             { id: `vu-${Date.now()}`, role: "user", content: ev.text, timestamp: new Date() },
           ]);
+          triggerOrbPulse();
         } else if (ev.type === "response_text" && ev.text) {
           setMessages((prev) => [
             ...prev,
             { id: `va-${Date.now()}`, role: "assistant", content: ev.text, timestamp: new Date() },
           ]);
+          triggerOrbPulse();
         } else if (ev.type === "audio_chunk" && ev.audio) {
           const audio = new Audio(`data:audio/mp3;base64,${ev.audio}`);
           audioQueueRef.current.push(audio);
           if (!playingRef.current) playNextAudio();
+          triggerOrbPulse();
         } else if (ev.type === "interrupted") {
           stopAudioPlayback();
         }
@@ -653,6 +740,8 @@ export function Chat() {
       onError: (message) => {
         setVoiceState("error");
         setCurrentActivity(`Voice error: ${message}`);
+        setOrbError(message);
+        triggerOrbPulse();
       },
     });
 
@@ -754,18 +843,23 @@ export function Chat() {
       </AnimatePresence>
 
       {/* Chat area */}
-      <div className="flex-1 overflow-y-auto px-6 py-4">
+      <div className="relative flex-1 overflow-y-auto px-6 py-4">
+        <div className="pointer-events-none absolute inset-0 overflow-hidden">
+          <div className={hasMessages ? "jarvis-chat-orb jarvis-chat-orb--thread" : "jarvis-chat-orb jarvis-chat-orb--welcome"}>
+            <JarvisOrb state={orbState} pulseKey={orbPulseKey} variant={hasMessages ? "ambient" : "hero"} />
+          </div>
+        </div>
         {!hasMessages ? (
-          <div className="h-full flex flex-col items-center justify-center">
-            <motion.div initial={{ opacity: 0, scale: 0.9 }} animate={{ opacity: 1, scale: 1 }} transition={{ duration: 0.5 }} className="flex flex-col items-center gap-4 max-w-md">
+          <div className="relative z-10 h-full flex flex-col items-center justify-center">
+            <motion.div initial={{ opacity: 0, scale: 0.9 }} animate={{ opacity: 1, scale: 1 }} transition={{ duration: 0.5 }} className="flex w-full max-w-4xl flex-col items-center gap-6 py-12">
               <div className="w-16 h-16 rounded-2xl bg-gradient-to-br from-[#7C6AEF]/15 to-[#00D4FF]/10 border border-[#7C6AEF]/15 flex items-center justify-center">
                 <Layers className="w-7 h-7 text-[#7C6AEF]/50" />
               </div>
-              <div className="text-center space-y-1.5">
+              <div className="text-center space-y-1.5 max-w-md">
                 <h2 className="text-xl text-white/80 tracking-wide">{greetingByTime()}</h2>
                 <p className="text-sm text-white/25">How may I assist you today?</p>
               </div>
-              <div className="flex flex-wrap items-center justify-center gap-2 mt-4">
+              <div className="flex flex-wrap items-center justify-center gap-2 mt-2 max-w-2xl">
                 {quickChips.map((chip) => (
                   <motion.button key={chip.label} whileHover={{ scale: 1.02 }} whileTap={{ scale: 0.97 }} onClick={() => sendMessage(chip.label)} className="flex items-center gap-2 px-4 py-2 rounded-xl bg-white/[0.03] border border-white/[0.06] hover:bg-white/[0.05] hover:border-white/[0.1] transition-all">
                     <chip.icon className="w-3.5 h-3.5 text-[#7C6AEF]/50" />
@@ -777,15 +871,17 @@ export function Chat() {
             </motion.div>
           </div>
         ) : (
-          <div className="space-y-5 max-w-3xl mx-auto">
-            {messages.map((msg) => (
-              <MessageBubble key={msg.id} message={msg} />
-            ))}
-            <AnimatePresence>
-              {currentActivity && <ActivityBanner text={currentActivity} />}
-            </AnimatePresence>
-            <AnimatePresence>{isTyping && !currentActivity && <TypingIndicator />}</AnimatePresence>
-            <div ref={chatEndRef} />
+          <div className="relative z-10 max-w-4xl mx-auto">
+            <div className="space-y-5 max-w-3xl mx-auto pt-6">
+              {messages.map((msg) => (
+                <MessageBubble key={msg.id} message={msg} />
+              ))}
+              <AnimatePresence>
+                {currentActivity && <ActivityBanner text={currentActivity} />}
+              </AnimatePresence>
+              <AnimatePresence>{isTyping && !currentActivity && <TypingIndicator />}</AnimatePresence>
+              <div ref={chatEndRef} />
+            </div>
           </div>
         )}
       </div>
@@ -826,11 +922,11 @@ export function Chat() {
                 <button onClick={() => setTtsEnabled((v) => !v)} className={`p-1.5 rounded-lg transition-colors ${ttsEnabled ? "text-[#4ECDC4] bg-[#4ECDC4]/10" : "text-white/15 hover:text-white/35 hover:bg-white/[0.03]"}`}>
                   {ttsEnabled ? <Volume2 className="w-3.5 h-3.5" /> : <VolumeX className="w-3.5 h-3.5" />}
                 </button>
-                <motion.button
+                  <motion.button
                   id="send-button"
                   whileTap={{ scale: 0.9 }}
                   onClick={() => sendMessage()}
-                  disabled={!input.trim() && !attachedImage}
+                  disabled={(required && checked && !authenticated) || (!input.trim() && !attachedImage)}
                   className={`p-1.5 rounded-lg transition-all ${input.trim() || attachedImage ? "text-white bg-[#7C6AEF]/20 hover:bg-[#7C6AEF]/30" : "text-white/10 cursor-not-allowed"}`}
                 >
                   <Send className="w-3.5 h-3.5" />

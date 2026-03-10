@@ -21,6 +21,16 @@ from typing import Dict, List, Optional
 
 logger = logging.getLogger("J.A.R.V.I.S")
 
+
+def _normalize_datetime(value: datetime) -> datetime:
+    """
+    Convert offset-aware datetimes to local naive datetimes so scheduler comparisons
+    stay consistent with datetime.now().
+    """
+    if value.tzinfo is None or value.utcoffset() is None:
+        return value
+    return value.astimezone().replace(tzinfo=None)
+
 # ──────────────────────────────────────────────────────────────────
 # Natural-language time parser
 # ──────────────────────────────────────────────────────────────────
@@ -85,7 +95,7 @@ def parse_reminder_time(when: str) -> tuple[Optional[datetime], Optional[str]]:
         if secs:
             interval_secs = int(amount * secs)
             repeat = f"every_{interval_secs}s"
-            return now + timedelta(seconds=interval_secs), repeat
+            return _normalize_datetime(now + timedelta(seconds=interval_secs)), repeat
 
     # Detect named repeat prefix (daily / hourly / weekly)
     for phrase, rep in _REPEAT_ALIASES.items():
@@ -114,7 +124,7 @@ def parse_reminder_time(when: str) -> tuple[Optional[datetime], Optional[str]]:
         unit = m.group(2).lower()
         secs = _UNIT_SECONDS.get(unit)
         if secs:
-            return now + timedelta(seconds=amount * secs), repeat
+            return _normalize_datetime(now + timedelta(seconds=amount * secs)), repeat
 
     # "at HH:MM" or "at H:MMam/pm" or "at Ham/pm"
     m = re.search(r"at\s+(\d{1,2})(?::(\d{2}))?\s*(am|pm)?", w)
@@ -142,7 +152,7 @@ def parse_reminder_time(when: str) -> tuple[Optional[datetime], Optional[str]]:
         # If the time has already passed today (and no "tomorrow"), schedule for tomorrow
         elif target <= now and "tomorrow" not in w and repeat is None:
             target += timedelta(days=1)
-        return target, repeat
+        return _normalize_datetime(target), repeat
 
     # Bare "HH:MM" or "H:MM" with optional am/pm (no "at" prefix needed)
     m = re.search(r"\b(\d{1,2}):(\d{2})\s*(am|pm)?\b", w)
@@ -167,23 +177,23 @@ def parse_reminder_time(when: str) -> tuple[Optional[datetime], Optional[str]]:
                 target += timedelta(days=7)
         elif target <= now and "tomorrow" not in w and repeat is None:
             target += timedelta(days=1)
-        return target, repeat
+        return _normalize_datetime(target), repeat
 
     # ISO / datetime string e.g. "2026-03-01 09:00"
     if w.endswith("z"):
         try:
-            return datetime.fromisoformat(w.replace("z", "+00:00")), repeat
+            return _normalize_datetime(datetime.fromisoformat(w.replace("z", "+00:00"))), repeat
         except ValueError:
             pass
     try:
         # Supports "2026-03-01T08:00:00+00:00" and similar offset forms.
-        return datetime.fromisoformat(w), repeat
+        return _normalize_datetime(datetime.fromisoformat(w)), repeat
     except ValueError:
         pass
 
     for fmt in ("%Y-%m-%dT%H:%M:%S", "%Y-%m-%dT%H:%M", "%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M"):
         try:
-            return datetime.strptime(w, fmt), repeat
+            return _normalize_datetime(datetime.strptime(w, fmt)), repeat
         except ValueError:
             pass
 
@@ -205,11 +215,11 @@ def parse_reminder_time(when: str) -> tuple[Optional[datetime], Optional[str]]:
         target = (now + timedelta(days=days_ahead)).replace(hour=hour, minute=minute, second=0, microsecond=0)
         if target <= now:
             target += timedelta(days=7)
-        return target, repeat
+        return _normalize_datetime(target), repeat
 
     # Bare relative: "tomorrow" with no time → tomorrow at 09:00
     if "tomorrow" in w:
-        return (now + timedelta(days=1)).replace(hour=9, minute=0, second=0, microsecond=0), repeat
+        return _normalize_datetime((now + timedelta(days=1)).replace(hour=9, minute=0, second=0, microsecond=0)), repeat
 
     return None, repeat
 
@@ -230,9 +240,9 @@ class Reminder:
     ):
         self.id           = rid or str(uuid.uuid4())[:8]
         self.message      = message
-        self.scheduled_at = scheduled_at
+        self.scheduled_at = _normalize_datetime(scheduled_at)
         self.repeat       = repeat          # "daily" | "hourly" | "weekly" | None
-        self.created_at   = datetime.now()
+        self.created_at   = _normalize_datetime(datetime.now())
         self.status       = "pending"       # "pending" | "fired"
         self.smart_key    = smart_key or ""
 
@@ -253,12 +263,12 @@ class Reminder:
             raise ValueError(f"Reminder missing required keys: {d}")
         r = cls(
             message      = d["message"],
-            scheduled_at = datetime.fromisoformat(d["scheduled_at"]),
+            scheduled_at = _normalize_datetime(datetime.fromisoformat(d["scheduled_at"])),
             repeat       = d.get("repeat"),
             rid          = d.get("id", str(uuid.uuid4())[:8]),
             smart_key    = d.get("smart_key", ""),
         )
-        r.created_at = datetime.fromisoformat(d.get("created_at", datetime.now().isoformat()))
+        r.created_at = _normalize_datetime(datetime.fromisoformat(d.get("created_at", datetime.now().isoformat())))
         r.status     = d.get("status", "pending")
         return r
 

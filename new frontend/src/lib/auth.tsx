@@ -1,5 +1,6 @@
 import React, { createContext, useContext, useState, useEffect, useCallback } from "react";
 import { auth as authApi } from "./api";
+import { isDesktopShell } from "./desktop";
 
 interface AuthState {
   checked: boolean;
@@ -29,7 +30,22 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     (async () => {
       try {
-        const { required: authRequired } = await authApi.status();
+        let authRequired = false;
+        let lastError: unknown = null;
+        for (let attempt = 0; attempt < 4; attempt += 1) {
+          try {
+            const status = await authApi.status();
+            authRequired = status.required;
+            lastError = null;
+            break;
+          } catch (error) {
+            lastError = error;
+            await new Promise((resolve) => setTimeout(resolve, 300 * (attempt + 1)));
+          }
+        }
+        if (lastError) {
+          throw lastError;
+        }
         setRequired(authRequired);
         if (!authRequired) {
           setAuthenticated(true);
@@ -39,13 +55,26 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
             const { valid } = await authApi.verify();
             setAuthenticated(valid);
             if (!valid) localStorage.removeItem("jarvis_token");
+          } else {
+            setAuthenticated(false);
           }
         }
       } catch {
-        setAuthenticated(true);
+        setRequired(isDesktopShell());
+        setAuthenticated(!isDesktopShell());
       }
       setChecked(true);
     })();
+  }, []);
+
+  useEffect(() => {
+    function handleAuthRequired() {
+      localStorage.removeItem("jarvis_token");
+      setRequired(true);
+      setAuthenticated(false);
+    }
+    window.addEventListener("jarvis-auth-required", handleAuthRequired);
+    return () => window.removeEventListener("jarvis-auth-required", handleAuthRequired);
   }, []);
 
   const login = useCallback(async (pin: string) => {

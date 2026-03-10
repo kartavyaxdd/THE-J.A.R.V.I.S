@@ -442,6 +442,40 @@ class ChatService:
 
         return response
 
+    def process_message_fast(self, session_id: str, user_message: str) -> str:
+        """
+        Fast conversational path for short chat-only requests.
+        Uses the cheaper model with minimal context and skips heavy soul assembly.
+        """
+        from app.utils.time_info import get_time_information
+
+        self.add_message(session_id, "user", user_message)
+        chat_history = self.format_history_for_llm(session_id, exclude_last=True)[-3:]
+        soul_context = f"Current time: {get_time_information()}.\nReply naturally in 1-2 short sentences."
+
+        try:
+            current_mood = "neutral"
+            if self._memory:
+                mood_result = self._memory.update_mood(user_message)
+                current_mood = mood_result.get("mood", "neutral")
+                soul_context += f"\n{self._memory.get_mood_context_for_prompt()}"
+            if self._personality:
+                self._personality.evolve_traits(user_message, mood=current_mood)
+        except Exception as e:
+            logger.debug("Fast-path soul update failed: %s", e)
+
+        response = self.groq_service.get_response(
+            question=user_message,
+            chat_history=chat_history,
+            soul_context=soul_context,
+            model_task="fast",
+        )
+
+        self.add_message(session_id, "assistant", response)
+        self.save_chat_session(session_id)
+        self._trigger_soul_updates(user_message, response, background=True)
+        return response
+
     def process_realtime_message(self, session_id: str, user_message: str) -> str:
 
         if not self.realtime_service:

@@ -1,0 +1,116 @@
+import java.util.Properties
+
+apply plugin: "com.android.application"
+
+def localProperties = new Properties()
+def localPropertiesFile = rootProject.file("local.properties")
+if (localPropertiesFile.exists()) {
+    localPropertiesFile.withInputStream { stream -> localProperties.load(stream) }
+}
+
+def configValue = { String propertyName, String envName, String defaultValue = "" ->
+    if (project.hasProperty(propertyName)) {
+        return String.valueOf(project.property(propertyName))
+    }
+    def localValue = localProperties.getProperty(propertyName)
+    if (localValue != null && !localValue.trim().isEmpty()) {
+        return localValue
+    }
+    def envValue = System.getenv(envName)
+    if (envValue != null && !envValue.trim().isEmpty()) {
+        return envValue
+    }
+    return defaultValue
+}
+
+def releaseStoreFilePath = configValue("releaseStoreFile", "JARVIS_RELEASE_STORE_FILE")
+def releaseStorePassword = configValue("releaseStorePassword", "JARVIS_RELEASE_STORE_PASSWORD")
+def releaseKeyAlias = configValue("releaseKeyAlias", "JARVIS_RELEASE_KEY_ALIAS")
+def releaseKeyPassword = configValue("releaseKeyPassword", "JARVIS_RELEASE_KEY_PASSWORD")
+def allowCleartextRelease = configValue("jarvisAllowCleartextRelease", "JARVIS_ALLOW_CLEARTEXT_RELEASE", "false").toBoolean()
+def hasReleaseSigning =
+        releaseStoreFilePath &&
+        releaseStorePassword &&
+        releaseKeyAlias &&
+        releaseKeyPassword
+
+android {
+    namespace = "com.jarvis.newfrontend"
+    compileSdk = rootProject.ext.compileSdkVersion
+
+    defaultConfig {
+        applicationId "com.jarvis.newfrontend"
+        minSdkVersion rootProject.ext.minSdkVersion
+        targetSdkVersion rootProject.ext.targetSdkVersion
+        versionCode configValue("jarvisVersionCode", "JARVIS_VERSION_CODE", "1").toInteger()
+        versionName configValue("jarvisVersionName", "JARVIS_VERSION_NAME", "1.0.0")
+        testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
+        aaptOptions {
+            ignoreAssetsPattern = "!.svn:!.git:!.ds_store:!*.scc:.*:!CVS:!thumbs.db:!picasa.ini:!*~"
+        }
+    }
+
+    signingConfigs {
+        if (hasReleaseSigning) {
+            release {
+                storeFile file(releaseStoreFilePath)
+                storePassword releaseStorePassword
+                keyAlias releaseKeyAlias
+                keyPassword releaseKeyPassword
+                enableV1Signing true
+                enableV2Signing true
+                enableV3Signing true
+                enableV4Signing true
+            }
+        }
+    }
+
+    buildTypes {
+        debug {
+            manifestPlaceholders = [usesCleartextTraffic: true]
+        }
+        release {
+            minifyEnabled true
+            shrinkResources true
+            manifestPlaceholders = [usesCleartextTraffic: allowCleartextRelease]
+            if (hasReleaseSigning) {
+                signingConfig signingConfigs.release
+            }
+            proguardFiles getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro"
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}
+
+repositories {
+    flatDir {
+        dirs "../capacitor-cordova-android-plugins/src/main/libs", "libs"
+    }
+}
+
+dependencies {
+    implementation fileTree(include: ["*.jar"], dir: "libs")
+    implementation "androidx.appcompat:appcompat:$androidxAppCompatVersion"
+    implementation "androidx.coordinatorlayout:coordinatorlayout:$androidxCoordinatorLayoutVersion"
+    implementation "androidx.core:core-splashscreen:$coreSplashScreenVersion"
+    implementation project(":capacitor-android")
+    testImplementation "junit:junit:$junitVersion"
+    androidTestImplementation "androidx.test.ext:junit:$androidxJunitVersion"
+    androidTestImplementation "androidx.test.espresso:espresso-core:$androidxEspressoCoreVersion"
+    implementation project(":capacitor-cordova-android-plugins")
+}
+
+apply from: "capacitor.build.gradle"
+
+try {
+    def servicesJSON = file("google-services.json")
+    if (servicesJSON.text) {
+        apply plugin: "com.google.gms.google-services"
+    }
+} catch(Exception e) {
+    logger.info("google-services.json not found, google-services plugin not applied. Push Notifications won't work")
+}

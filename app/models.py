@@ -89,6 +89,88 @@ class AgentResponse(BaseModel):
     notified_channels: List[str] = Field(default_factory=list)
 
 
+class DesktopTrustUnlockResponse(BaseModel):
+    session_id: str
+    remote_control_token: str
+    trusted_until: float
+    seconds_remaining: int
+    device_name: str
+    mode: str = "trusted"
+
+
+class DesktopTrustStatusResponse(BaseModel):
+    active: bool = False
+    trusted: bool = False
+    session_id: str = ""
+    trusted_until: Optional[float] = None
+    seconds_remaining: int = 0
+    device_name: str = ""
+
+
+class DesktopWatchSessionRequest(BaseModel):
+    mode: str = "webrtc"
+
+
+class DesktopWatchSessionResponse(BaseModel):
+    session_id: str
+    remote_control_token: str
+    trusted_until: float
+    seconds_remaining: int
+    mode: str
+    signaling_url: str
+    control_url: str
+    snapshot_url: str
+    fallback_mode: str = "snapshot"
+    ice_servers: List[Dict[str, Any]] = Field(default_factory=list)
+
+
+class DesktopWatchSnapshotResponse(BaseModel):
+    captured_at: Optional[str] = None
+    screenshot_path: str = ""
+    image_base64: str = ""
+    summary: str = ""
+    active_window: Dict[str, str] = Field(default_factory=dict)
+    meta: Dict[str, Any] = Field(default_factory=dict)
+
+
+class DesktopSignalRequest(BaseModel):
+    type: str
+    mode: str = "webrtc"
+
+
+class DesktopControlActionRequest(BaseModel):
+    action: str
+    x: Optional[float] = None
+    y: Optional[float] = None
+    delta: Optional[int] = None
+    text: Optional[str] = None
+    key: Optional[str] = None
+    keys: List[str] = Field(default_factory=list)
+
+
+class DesktopControlActionResponse(BaseModel):
+    status: str
+    action: str
+    error: str = ""
+    raw: str = ""
+
+
+class DesktopAgentExecuteRequest(BaseModel):
+    command: str = Field(..., min_length=1, max_length=8000)
+    session_id: Optional[str] = None
+    include_snapshot: bool = True
+
+
+class DesktopAgentExecuteResponse(BaseModel):
+    status: str
+    response: str
+    session_id: str
+    execution: Dict[str, Any] = Field(default_factory=dict)
+    before_snapshot: Optional[Dict[str, Any]] = None
+    after_snapshot: Optional[Dict[str, Any]] = None
+    live_session_hint: Optional[str] = None
+
+
 # ============================================================================
 # SOUL STATE MODELS
 # ============================================================================

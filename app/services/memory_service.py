@@ -18,7 +18,7 @@ import json
 import logging
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Dict, List, Optional
+from typing import Any, Dict, List, Optional
 
 logger = logging.getLogger("J.A.R.V.I.S")
 
@@ -53,6 +53,7 @@ class MemoryService:
         self._soul_dir = soul_data_dir
         self._mood_file = soul_data_dir / "mood_state.json"
         self._state: Dict = {}
+        self._emotional_intelligence_service: Optional[Any] = None
         self._load()
 
     # ──────────────────────────────────────────────────────────────────────
@@ -79,6 +80,7 @@ class MemoryService:
             "interaction_count": 0,
             "last_interaction_at": None,
             "affection_streak": 0,
+            "last_emotional_analysis": {},
             "watchlist": [],        # Added for Movie Expert: list of movies to see
         }
         self._save()
@@ -91,6 +93,10 @@ class MemoryService:
                 json.dump(self._state, f, indent=2, ensure_ascii=False)
         except Exception as e:
             logger.error("Failed to save mood state: %s", e)
+
+    def set_emotional_intelligence_service(self, emotional_intelligence_service: Any) -> None:
+        """Attach the optional emotional intelligence analyzer."""
+        self._emotional_intelligence_service = emotional_intelligence_service
 
     # ──────────────────────────────────────────────────────────────────────
     # MOOD ANALYSIS (uses the LLM to analyze sentiment)
@@ -105,6 +111,27 @@ class MemoryService:
         The heuristics are intentionally generous — it's better to have
         Jarvis be slightly more emotionally responsive than less.
         """
+        if self._emotional_intelligence_service:
+            try:
+                relationship_depth = min(1.0, self.get_interaction_count() / 100.0)
+                analysis = self._emotional_intelligence_service.analyze_interaction(
+                    user_message=user_message,
+                    assistant_response=assistant_response,
+                    current_mood=self._state.get("current_mood", "neutral"),
+                    relationship_depth=relationship_depth,
+                )
+                if analysis:
+                    return {
+                        "detected_mood": analysis.get("suggested_mood", self._state.get("current_mood", "neutral")),
+                        "intensity": max(0.15, float(analysis.get("intensity", 0.35))),
+                        "reason": analysis.get("reason", "Emotional intelligence analysis"),
+                        "affection_score": 1 if analysis.get("suggested_mood") == "bonded" else 0,
+                        "sacrifice_score": 1 if analysis.get("support_needed") else 0,
+                        "emotional_analysis": analysis,
+                    }
+            except Exception as e:
+                logger.warning("Emotional intelligence analysis unavailable, falling back: %s", e)
+
         text = f"{user_message} {assistant_response}".lower()
 
         # Sentiment keyword groups
@@ -185,6 +212,19 @@ class MemoryService:
                 "detected_mood": self._state.get("current_mood", "neutral"),
                 "intensity": 0.3,
                 "reason": "Neutral interaction, no strong emotional signal",
+                "emotional_analysis": {
+                    "primary_emotion": "neutral",
+                    "secondary_emotion": "",
+                    "sentiment": "neutral",
+                    "intensity": 0.3,
+                    "empathy_level": "medium",
+                    "support_needed": False,
+                    "preferred_tone": "calm",
+                    "response_style": "direct",
+                    "suggested_mood": self._state.get("current_mood", "neutral"),
+                    "confidence": 0.4,
+                    "reason": "Neutral interaction, no strong emotional signal",
+                },
             }
 
         # Intensity scales with how many markers were hit
@@ -196,6 +236,19 @@ class MemoryService:
             "reason": f"Detected {best_score} signal(s) for {best_mood}",
             "affection_score": affection_score,
             "sacrifice_score": sacrifice_score,
+            "emotional_analysis": {
+                "primary_emotion": best_mood,
+                "secondary_emotion": "",
+                "sentiment": "neutral" if best_mood == "focused" else best_mood,
+                "intensity": intensity,
+                "empathy_level": "high" if best_mood in {"concerned", "warm", "bonded", "melancholic"} else "medium",
+                "support_needed": best_mood in {"concerned", "warm", "bonded", "melancholic"},
+                "preferred_tone": "warm" if best_mood in {"warm", "bonded"} else best_mood,
+                "response_style": "supportive" if best_mood in {"concerned", "warm", "bonded"} else "direct",
+                "suggested_mood": best_mood,
+                "confidence": min(1.0, 0.4 + (best_score * 0.08)),
+                "reason": f"Detected {best_score} signal(s) for {best_mood}",
+            },
         }
 
     # ──────────────────────────────────────────────────────────────────────
@@ -265,6 +318,7 @@ class MemoryService:
         self._state["mood_intensity"] = round(blended_intensity, 3)
         self._state["interaction_count"] = self._state.get("interaction_count", 0) + 1
         self._state["last_interaction_at"] = now
+        self._state["last_emotional_analysis"] = analysis.get("emotional_analysis", {})
 
         self._save()
 
@@ -340,6 +394,10 @@ class MemoryService:
     def get_full_state(self) -> Dict:
         return dict(self._state)
 
+    def get_last_emotional_analysis(self) -> Dict:
+        """Return the latest structured emotional analysis, if any."""
+        return dict(self._state.get("last_emotional_analysis", {}) or {})
+
     # ──────────────────────────────────────────────────────────────────────
     # PROMPT CONTEXT — injected into LLM system prompt
     # ──────────────────────────────────────────────────────────────────────
@@ -375,6 +433,19 @@ class MemoryService:
             )
 
         context += f" This is interaction #{interaction_count + 1} with this user."
+
+        emotional_analysis = self.get_last_emotional_analysis()
+        if emotional_analysis:
+            primary_emotion = emotional_analysis.get("primary_emotion", "neutral")
+            preferred_tone = emotional_analysis.get("preferred_tone", "calm")
+            response_style = emotional_analysis.get("response_style", "direct")
+            context += (
+                f" The user's latest emotional signal appears {primary_emotion}; "
+                f"match a {preferred_tone} tone with a {response_style} response style."
+            )
+            if emotional_analysis.get("support_needed"):
+                empathy_level = emotional_analysis.get("empathy_level", "medium")
+                context += f" Lead with {empathy_level} empathy and reassurance before problem-solving."
 
         # Add Watchlist context
         watchlist = self.get_watchlist()

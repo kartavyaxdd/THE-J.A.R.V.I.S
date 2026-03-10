@@ -12,6 +12,8 @@ python-dotenv
 pydantic
 numpy
 requests
+openai
+coverage
 rich
 tavily-python
 cohere

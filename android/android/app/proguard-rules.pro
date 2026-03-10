@@ -1,0 +1,5 @@
+-keep class com.getcapacitor.** { *; }
+-keep class org.apache.cordova.** { *; }
+-keepattributes *Annotation*, Signature, InnerClasses, EnclosingMethod
+-dontwarn com.getcapacitor.**
+-dontwarn org.apache.cordova.**

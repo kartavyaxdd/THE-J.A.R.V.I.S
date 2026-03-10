@@ -5,8 +5,6 @@ import {
   Bell,
   Search,
   Settings,
-  BookOpen,
-  Shield,
   ChevronLeft,
   ChevronRight,
   Sparkles,
@@ -15,11 +13,17 @@ import {
   MessageCircle,
   Wallet,
   Zap,
+  Rocket,
+  Clipboard,
+  FolderOpen,
+  ExternalLink,
+  MonitorSmartphone,
 } from "lucide-react";
 import React, { useState, useEffect } from "react";
 import { motion, AnimatePresence } from "motion/react";
 import { clsx } from "clsx";
 import { twMerge } from "tailwind-merge";
+import { getDesktopBridge, isDesktopShell } from "@/lib/desktop";
 
 function cn(...inputs: (string | undefined | null | false)[]) {
   return twMerge(clsx(inputs));
@@ -31,6 +35,8 @@ export function Layout() {
   const [collapsed, setCollapsed] = useState(false);
   const [currentTime, setCurrentTime] = useState(new Date());
   const [searchFocused, setSearchFocused] = useState(false);
+  const [commandOpen, setCommandOpen] = useState(false);
+  const [commandQuery, setCommandQuery] = useState("");
 
   useEffect(() => {
     const timer = setInterval(() => setCurrentTime(new Date()), 1000);
@@ -41,6 +47,7 @@ export function Layout() {
     { path: "/chat", icon: MessageCircle, label: "Chat", badge: null },
     { path: "/activity", icon: Activity, label: "Activity", badge: null },
     { path: "/monitoring", icon: Gauge, label: "Monitoring", badge: null },
+    { path: "/command-center", icon: Rocket, label: "Command Center", badge: isDesktopShell() ? "OS" : null },
     { path: "/finance", icon: Wallet, label: "Finance", badge: null },
     { path: "/workflows", icon: Zap, label: "Workflows", badge: null },
   ];
@@ -49,8 +56,129 @@ export function Layout() {
     { path: "/settings", icon: Settings, label: "Settings" },
   ];
 
+  useEffect(() => {
+    function onKeyDown(event: KeyboardEvent) {
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k") {
+        event.preventDefault();
+        setCommandOpen((prev) => !prev);
+      }
+      if (event.key === "Escape") {
+        setCommandOpen(false);
+      }
+    }
+    window.addEventListener("keydown", onKeyDown);
+    const bridge = getDesktopBridge();
+    const dispose = bridge?.onHotkey(() => {
+      setCommandOpen(true);
+    });
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+      dispose?.();
+    };
+  }, []);
+
+  const commandItems = [
+    { id: "nav-chat", label: "Go to Chat", hint: "Conversation hub", run: () => navigate("/chat"), icon: MessageCircle },
+    { id: "nav-monitoring", label: "Go to Monitoring", hint: "System stats and soul data", run: () => navigate("/monitoring"), icon: Gauge },
+    { id: "nav-command-center", label: "Open Command Center", hint: "Native OS power tools", run: () => navigate("/command-center"), icon: Rocket },
+    { id: "nav-workflows", label: "Open Workflows", hint: "Automations and builders", run: () => navigate("/workflows"), icon: Zap },
+    { id: "nav-settings", label: "Open Settings", hint: "Configuration surface", run: () => navigate("/settings"), icon: Settings },
+    {
+      id: "desktop-downloads",
+      label: "Open Downloads folder",
+      hint: "Native desktop action",
+      run: () => void getDesktopBridge()?.getKnownPaths().then((paths) => getDesktopBridge()?.openPath(paths.downloads)),
+      icon: FolderOpen,
+    },
+    {
+      id: "desktop-copy-backend",
+      label: "Copy backend URL",
+      hint: "Native clipboard action",
+      run: () => void getDesktopBridge()?.getShellStatus().then((status) => getDesktopBridge()?.copyText(status.backendUrl)),
+      icon: Clipboard,
+    },
+    {
+      id: "desktop-browser",
+      label: "Open browser",
+      hint: "Launch external URL",
+      run: () => void getDesktopBridge()?.openExternal("https://www.google.com"),
+      icon: ExternalLink,
+    },
+    {
+      id: "desktop-powershell",
+      label: "Launch PowerShell",
+      hint: "Open a terminal in the repo",
+      run: () => void getDesktopBridge()?.launchPreset("powershell"),
+      icon: MonitorSmartphone,
+    },
+  ].filter((item) => isDesktopShell() || !item.id.startsWith("desktop-"));
+
+  const filteredCommands = commandItems.filter((item) => {
+    const q = commandQuery.trim().toLowerCase();
+    if (!q) {
+      return true;
+    }
+    return item.label.toLowerCase().includes(q) || item.hint.toLowerCase().includes(q);
+  });
+
   return (
     <div className="flex h-screen w-full bg-[#0A0A0F] text-white font-sans overflow-hidden selection:bg-[#00D4FF]/30">
+      <AnimatePresence>
+        {commandOpen && (
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            className="absolute inset-0 z-50 flex items-start justify-center bg-black/45 px-4 pt-24 backdrop-blur-md"
+            onClick={() => setCommandOpen(false)}
+          >
+            <motion.div
+              initial={{ y: -18, opacity: 0 }}
+              animate={{ y: 0, opacity: 1 }}
+              exit={{ y: -18, opacity: 0 }}
+              className="w-full max-w-2xl rounded-3xl border border-white/[0.08] bg-[#0A0A0F]/95 p-4 shadow-[0_20px_90px_rgba(0,0,0,0.55)]"
+              onClick={(event) => event.stopPropagation()}
+            >
+              <div className="flex items-center gap-3 rounded-2xl border border-white/[0.06] bg-white/[0.03] px-4 py-3">
+                <Search className="h-4 w-4 text-[#00D4FF]/70" />
+                <input
+                  autoFocus
+                  value={commandQuery}
+                  onChange={(event) => setCommandQuery(event.target.value)}
+                  placeholder="Command Center: navigate, launch, open folders, trigger native actions..."
+                  className="w-full bg-transparent text-sm text-white/80 placeholder:text-white/25 focus:outline-none"
+                />
+                <span className="text-[10px] text-white/20">ESC</span>
+              </div>
+              <div className="mt-3 max-h-[420px] space-y-2 overflow-auto pr-1">
+                {filteredCommands.map((item) => (
+                  <button
+                    key={item.id}
+                    onClick={() => {
+                      item.run();
+                      setCommandOpen(false);
+                      setCommandQuery("");
+                    }}
+                    className="flex w-full items-center gap-3 rounded-2xl border border-white/[0.05] bg-white/[0.02] px-4 py-3 text-left hover:bg-white/[0.05]"
+                  >
+                    <item.icon className="h-4 w-4 text-[#4ECDC4]" />
+                    <div className="min-w-0 flex-1">
+                      <p className="text-sm text-white/72">{item.label}</p>
+                      <p className="text-[11px] text-white/28">{item.hint}</p>
+                    </div>
+                  </button>
+                ))}
+                {filteredCommands.length === 0 && (
+                  <div className="rounded-2xl border border-white/[0.05] bg-white/[0.02] px-4 py-6 text-center text-sm text-white/30">
+                    Nothing matched that command.
+                  </div>
+                )}
+              </div>
+            </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
       {/* Sidebar */}
       <motion.aside
         animate={{ width: collapsed ? 72 : 240 }}
@@ -261,6 +389,7 @@ export function Layout() {
                 placeholder="Search..."
                 onFocus={() => setSearchFocused(true)}
                 onBlur={() => setSearchFocused(false)}
+                onClick={() => setCommandOpen(true)}
                 className="bg-white/[0.03] border border-white/[0.06] rounded-xl pl-9 pr-8 py-1.5 text-xs text-white placeholder-white/20 focus:outline-none focus:border-[#0066FF]/30 focus:bg-white/[0.05] transition-all w-52"
               />
               <div className="absolute right-2.5 top-1/2 -translate-y-1/2 flex items-center gap-0.5 text-white/15">

@@ -1,5 +1,6 @@
 import json
 import logging
+import threading
 import time
 import urllib.parse
 from queue import Queue
@@ -15,6 +16,7 @@ from app.services.automation_service import AutomationService
 from app.services.code_execution_service import CodeExecutionService
 from app.services.chat_service import ChatService
 from app.services.groq_service import GroqService
+from app.services.nim_service import NIMService
 from app.services.notification_service import NotificationService
 from app.services.skill_service import SkillService
 from app.services.tool_executor_service import ToolExecutorService
@@ -34,6 +36,8 @@ _PREP_POOL = None  # lazily set to ThreadManager IO pool
 # Soul context cache: avoids recomputing personality/mood/graph on rapid-fire messages
 _soul_cache: Dict[str, Tuple[str, float]] = {}
 _SOUL_CACHE_TTL = 60  # seconds
+_PREP_CACHE_TTL = 30  # seconds
+_FAST_CHAT_MAX_WORDS = 12
 
 # ── FAST-PATH ROUTER ─────────────────────────────────────────────────────────
 # Regex patterns that let us skip the supervisor LLM call entirely.
@@ -46,6 +50,10 @@ _FAST_ROUTES: List[Tuple[re.Pattern, str, bool]] = [
         r"thanks|thank\s*you|bye|goodbye|gn|how\s*are\s*you|what'?s\s*up|"
         r"who\s*are\s*you|what\s*(?:is|are)\s*you|tell\s*me\s*(?:about\s*yourself|a\s*joke))"
         r"(?:\s+\w+)?\s*[.!?,]*$",
+        re.I), "chat", True),
+    (re.compile(
+        r"^(?:what\s+can\s+you\s+do|how\s+can\s+you\s+help|help(?:\s+me)?|"
+        r"what\s+are\s+your\s+capabilities|what\s+do\s+you\s+do)\s*[.!?]*$",
         re.I), "chat", True),
     # Reminders — always tool_use
     (re.compile(r"remind\s*(?:me|er)|set\s*(?:a\s*)?reminder|alert\s*me|schedule", re.I),
@@ -62,6 +70,10 @@ _FAST_ROUTES: List[Tuple[re.Pattern, str, bool]] = [
     # File operations — tool_use
     (re.compile(
         r"(?:save|write|create|read|open|delete|move|copy|rename|download)\s.*(?:file|folder|document|notepad|desktop|pdf|csv)",
+        re.I), "tool_use", True),
+    (re.compile(
+        r"(?:what(?:'s| is)\s+on\s+my\s+screen|analy[sz]e\s+my\s+screen|"
+        r"what\s+am\s+i\s+looking\s+at|summari[sz]e\s+my\s+screen|screen\s+summary)",
         re.I), "tool_use", True),
     # Open/launch apps — automation
     (re.compile(
@@ -186,6 +198,7 @@ class AgentService:
         graph_service: Any,
         realtime_service: Any,
         research_service: Any,
+        nim_service: Optional[NIMService] = None,
         code_execution_service: Optional[CodeExecutionService] = None,
         tool_executor: Optional[ToolExecutorService] = None,
         nlp_service: Optional[NLPService] = None,
@@ -200,9 +213,12 @@ class AgentService:
         self.graph_service = graph_service
         self.realtime_service = realtime_service
         self.research_service = research_service
+        self.nim_service = nim_service
         self.code_execution_service = code_execution_service or CodeExecutionService()
         self.tool_executor = tool_executor
         self.undo_service = undo_service
+        self._prep_cache: Dict[str, Tuple[str, float]] = {}
+        self._prep_cache_lock = threading.RLock()
         
         # Build the Multi-Agent Graph
         self._build_graph()
@@ -210,14 +226,15 @@ class AgentService:
     def _build_graph(self):
         """Construct the LangGraph state machine mapping to our specialized agent nodes."""
         graph = StateGraph(AgentState)
+        coding_llm = self.nim_service if self.nim_service and self.nim_service.is_configured() else self.groq_service
         
         # Add Nodes - we bind services so the node functions don't need them passed explicitly in invoke
         graph.add_node("supervisor", lambda state: node_supervisor(state, self.groq_service, self.graph_service))
         graph.add_node("reasoning", lambda state: node_reasoning(state, self.groq_service, self.graph_service))
         graph.add_node("chat", lambda state: node_chat(state, self.groq_service, self.graph_service))
-        graph.add_node("tool_use", lambda state: node_tool_use(state, self.groq_service, self.tool_executor) if self.tool_executor else node_chat(state, self.groq_service, self.graph_service))
-        graph.add_node("code_execution", lambda state: node_code_execution(state, self.groq_service, self.graph_service))
-        graph.add_node("automation", lambda state: node_automation(state, self.groq_service, self.graph_service))
+        graph.add_node("tool_use", lambda state: node_tool_use(state, coding_llm, self.tool_executor) if self.tool_executor else node_chat(state, self.groq_service, self.graph_service))
+        graph.add_node("code_execution", lambda state: node_code_execution(state, coding_llm, self.graph_service))
+        graph.add_node("automation", lambda state: node_automation(state, coding_llm, self.graph_service))
         graph.add_node("research", lambda state: node_research(state, self.research_service))
         
         # Entry point is always the supervisor
@@ -328,6 +345,46 @@ class AgentService:
             return planned_response or "Done."
 
     @staticmethod
+    def _is_simple_success_result(tool_result: Dict[str, Any]) -> bool:
+        if (tool_result.get("status") or "") != "ok":
+            return False
+        output = (tool_result.get("output") or "").strip()
+        error = (tool_result.get("error") or "").strip()
+        if error or len(output) > 280:
+            return False
+        return True
+
+    def _build_direct_completion_response(
+        self,
+        planned_response: str,
+        result: Dict[str, Any],
+        fallback: str = "Done.",
+    ) -> str:
+        planned = (planned_response or "").strip()
+        output = (result.get("output") or "").strip()
+        if planned and len(planned) <= 220:
+            return planned
+        if output:
+            return f"{fallback}\nResult: {output}"
+        return fallback
+
+    def _maybe_bypass_synthesis(
+        self,
+        planned_response: str,
+        tool_results: List[Dict[str, Any]],
+        fallback: str = "Done.",
+    ) -> Optional[str]:
+        if len(tool_results) != 1:
+            return None
+        result = tool_results[0]
+        if not self._is_simple_success_result(result):
+            return None
+        tool_name = (result.get("tool_name") or "").strip().lower()
+        if tool_name in {"web_search", "scrape_website", "search_codebase", "review_latest_code"}:
+            return None
+        return self._build_direct_completion_response(planned_response, result, fallback=fallback)
+
+    @staticmethod
     def _derive_skill_name(user_request: str) -> str:
         words = [w.strip().lower() for w in user_request.split() if w.strip()]
         cleaned = []
@@ -351,8 +408,13 @@ class AgentService:
         return "\n".join(lines)
 
     def _skill_lines(self, user_request: str) -> str:
+        cache_key = f"skills::{user_request.strip().lower()}"
+        cached = self._prep_cache_get(cache_key)
+        if cached is not None:
+            return cached
         skills = self.skill_service.find_relevant_skills(user_request, limit=5)
         if not skills:
+            self._prep_cache_put(cache_key, "No relevant saved skills.")
             return "No relevant saved skills."
         lines = []
         for idx, skill in enumerate(skills, 1):
@@ -360,7 +422,9 @@ class AgentService:
                 f"{idx}. name={skill.get('name')} | description={skill.get('description')} | "
                 f"command_template={skill.get('command_template')}"
             )
-        return "\n".join(lines)
+        result = "\n".join(lines)
+        self._prep_cache_put(cache_key, result)
+        return result
 
     def _push_activity(
         self,
@@ -444,6 +508,35 @@ class AgentService:
         text = self.chat_service._build_soul_context()
         _soul_cache["soul"] = (text, now)
         return text
+
+    def _prep_cache_get(self, key: str) -> Optional[str]:
+        with self._prep_cache_lock:
+            cached = self._prep_cache.get(key)
+            if not cached:
+                return None
+            value, created_at = cached
+            if time.time() - created_at > _PREP_CACHE_TTL:
+                self._prep_cache.pop(key, None)
+                return None
+            return value
+
+    def _prep_cache_put(self, key: str, value: str) -> None:
+        with self._prep_cache_lock:
+            self._prep_cache[key] = (value, time.time())
+
+    def _get_recent_session_context_cached(self, session_id: str, max_messages: int = 8) -> str:
+        messages = self.chat_service.get_chat_history(session_id)
+        if not messages:
+            return ""
+        last_message = messages[-1]
+        fingerprint = f"{len(messages)}:{last_message.role}:{last_message.content[-120:]}"
+        cache_key = f"session::{session_id}::{max_messages}::{fingerprint}"
+        cached = self._prep_cache_get(cache_key)
+        if cached is not None:
+            return cached
+        context = self._recent_session_context(session_id, max_messages)
+        self._prep_cache_put(cache_key, context)
+        return context
 
     def execute(
         self,
@@ -567,12 +660,27 @@ class AgentService:
 
         if fast_node:
             logger.info("Fast-path routed to %s (skipping supervisor LLM call, skip_nlp=%s)", fast_node, skip_nlp)
+        if fast_node == "chat" and len(user_request.split()) <= _FAST_CHAT_MAX_WORDS:
+            self._push_activity(activity_queue, "routing", "Fast chat reply...")
+            response = self.chat_service.process_message_fast(session_id, user_request)
+            return {
+                "response": response,
+                "session_id": session_id,
+                "mode": "respond_only",
+                "command": "",
+                "execution": {"status": "ok", "reason": "fast_chat"},
+                "learned_skill": None,
+                "notified_channels": [],
+            }
 
         # ── PARALLEL PREP: run independent prep work concurrently ─────────
         _pool = ThreadManager.get()._io_pool
-        fut_session = _pool.submit(self._recent_session_context, session_id, 8)
-        fut_skills  = _pool.submit(self._skill_lines, user_request)
-        fut_soul    = _pool.submit(self._get_soul_context_cached)
+        needs_session_context = fast_node != "chat"
+        needs_skills = fast_node in {"tool_use", "automation"} or not fast_node
+        needs_soul = fast_node in {"tool_use", "automation", "research"} or not fast_node
+        fut_session = _pool.submit(self._get_recent_session_context_cached, session_id, 8) if needs_session_context else None
+        fut_skills  = _pool.submit(self._skill_lines, user_request) if needs_skills else None
+        fut_soul    = _pool.submit(self._get_soul_context_cached) if needs_soul else None
 
         fut_nlp = None
         if self.nlp_service and not skip_nlp:
@@ -591,16 +699,10 @@ class AgentService:
                     return ""
             fut_nlp = _pool.submit(_run_nlp)
 
-        session_context     = fut_session.result()
-        skills_context      = fut_skills.result()
-        personality_context = fut_soul.result()
+        session_context     = fut_session.result() if fut_session else ""
+        skills_context      = fut_skills.result() if fut_skills else ""
+        personality_context = fut_soul.result() if fut_soul else ""
         nlp_insight_str     = fut_nlp.result() if fut_nlp else ""
-        
-        # Load tool history for LLM awareness
-        from app.services.tool_history_service import get_tool_history
-        tool_history_mgr = get_tool_history()
-        tool_history_mgr.load_from_disk(session_id)  # Load from disk if exists
-        tool_history_context = tool_history_mgr.format_for_llm(session_id)
         
         # Build initial state with tool history
         initial_state: AgentState = {
@@ -611,8 +713,9 @@ class AgentService:
             "personality_context": personality_context,
             "graph_context": "",
             "nlp_insight": nlp_insight_str,
-            "tool_history": tool_history_mgr.get_history(session_id),
-            "tool_history_context": tool_history_context,
+            "tool_history": [],
+            "tool_history_context": "",
+            "skip_graph_reasoning": bool(fast_node and fast_node != "research"),
             "next_node": fast_node or "",
             "command_to_run": "",
             "python_code": "",
@@ -705,10 +808,18 @@ class AgentService:
                     "output": output,
                     "error": "",
                 }]
-                self._push_activity(activity_queue, "synthesizing", "Synthesizing response…")
-                assistant_response = self._synthesize_final_response(
-                    user_request, assistant_response, pseudo_results
+                direct_response = self._maybe_bypass_synthesis(
+                    assistant_response,
+                    pseudo_results,
+                    fallback="Done.",
                 )
+                if direct_response is not None:
+                    assistant_response = direct_response
+                else:
+                    self._push_activity(activity_queue, "synthesizing", "Synthesizing response…")
+                    assistant_response = self._synthesize_final_response(
+                        user_request, assistant_response, pseudo_results
+                    )
 
                 if mode == "learn_and_run":
                     learned_skill = self.skill_service.add_or_update_skill(
@@ -762,18 +873,27 @@ class AgentService:
             for i, result in enumerate(results):
                 tool_name = result.get("tool_name", f"tool_{i}")
                 tool_params = tool_plan[i].get("parameters", {}) if i < len(tool_plan) else {}
-                tool_history_mgr.add_tool_execution(session_id, tool_name, tool_params, result)
+                tool_history_mgr.add_tool_execution(session_id, tool_name, tool_params, result, persist=False)
+            tool_history_mgr.flush(session_id)
 
             # Use the LLM to synthesize a clean response from tool results.
             # Never dump raw tool output directly into the user-facing message.
-            self._push_activity(activity_queue, "synthesizing", "Synthesizing response…")
-            
-            # Get tool history for context
-            tool_history_context = tool_history_mgr.format_for_llm(session_id)
-            
-            assistant_response = self._synthesize_final_response(
-                user_request, assistant_response, results, tool_history_context
+            direct_response = self._maybe_bypass_synthesis(
+                assistant_response,
+                results,
+                fallback="Done.",
             )
+            if direct_response is not None:
+                assistant_response = direct_response
+            else:
+                self._push_activity(activity_queue, "synthesizing", "Synthesizing response…")
+
+                # Get tool history for context
+                tool_history_context = tool_history_mgr.format_for_llm(session_id)
+
+                assistant_response = self._synthesize_final_response(
+                    user_request, assistant_response, results, tool_history_context
+                )
 
         # Handle Python code execution — always approved, no gates
         elif mode in {"run_code", "learn_and_run_code"} and python_code:
@@ -803,10 +923,18 @@ class AgentService:
                     "output": output,
                     "error": "",
                 }]
-                self._push_activity(activity_queue, "synthesizing", "Synthesizing response…")
-                assistant_response = self._synthesize_final_response(
-                    user_request, assistant_response, pseudo_results
+                direct_response = self._maybe_bypass_synthesis(
+                    assistant_response,
+                    pseudo_results,
+                    fallback="Done.",
                 )
+                if direct_response is not None:
+                    assistant_response = direct_response
+                else:
+                    self._push_activity(activity_queue, "synthesizing", "Synthesizing response…")
+                    assistant_response = self._synthesize_final_response(
+                        user_request, assistant_response, pseudo_results
+                    )
 
                 if mode == "learn_and_run_code":
                     learned_skill = self.skill_service.add_or_update_skill(
@@ -857,7 +985,8 @@ class AgentService:
                 graph_ctx = final_state.get("graph_context", "")
                 
                 # Get tool history for LLM awareness
-                tool_history_context = initial_state.get("tool_history_context", "")
+                from app.services.tool_history_service import get_tool_history
+                tool_history_context = get_tool_history().format_for_llm(session_id)
                 
                 # Get proactive email/calendar context
                 proactive_context = ""

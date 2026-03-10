@@ -1,16 +1,35 @@
-﻿.env
-database/
-tmp/
-__pycache__/
-*.log
+.env
+.env.*
 .venv/
+.idea/
+.codex/
+
+__pycache__/
+*.py[cod]
+*.pyo
+*.pyd
+.pytest_cache/
+.mypy_cache/
+
 node_modules/
 dist/
 build/
--e 
-# Environment files
-*.env
-*.env.*
+.gradle/
+.gradle-user/
+.android-user/
+android/android/.gradle/
+archive/legacy/android-jarvis-client/.gradle/
+
+tmp/
+runtime/
+*.log
+
+database/
+*.sqlite
+*.db
+
+android/android/local.properties
+archive/legacy/android-jarvis-client/local.properties
 
 # Problematic null file
 nul

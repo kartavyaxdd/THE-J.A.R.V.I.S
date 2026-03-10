@@ -80,7 +80,7 @@ class BrowserVoiceCallSession:
         settings: BrowserVoiceSettings,
         session_id: str,
     ):
-        self._send_event = send_event
+        self._send_event_raw = send_event
         self._agent = agent_service
         self._stt = stt_service
         self._voice = voice_service
@@ -103,6 +103,7 @@ class BrowserVoiceCallSession:
         self._last_final_at = 0.0
 
         self._speak_task: Optional[asyncio.Task] = None
+        self._transport_closed = False
 
     async def start(self):
         self._active = True
@@ -401,3 +402,25 @@ class BrowserVoiceCallSession:
             return
         self._state = state
         await self._send_event({"type": "state", "state": state})
+
+    async def _send_event(self, payload: dict):
+        if self._transport_closed:
+            return
+        try:
+            await self._send_event_raw(payload)
+        except asyncio.CancelledError:
+            raise
+        except RuntimeError as exc:
+            message = str(exc)
+            if "websocket.send" in message or "websocket.close" in message or "response already completed" in message:
+                self._transport_closed = True
+                logger.debug("Voice websocket already closed while sending event: %s", payload.get("type"))
+                return
+            raise
+        except Exception as exc:
+            message = str(exc).lower()
+            if any(token in message for token in ("closed", "disconnect", "going away", "broken pipe", "reset by peer")):
+                self._transport_closed = True
+                logger.debug("Voice websocket transport closed while sending event: %s", payload.get("type"))
+                return
+            raise

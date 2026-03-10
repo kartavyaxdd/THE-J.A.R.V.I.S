@@ -1,7 +1,8 @@
 import json
 import logging
 import os
-from typing import Dict, Any
+import re
+from typing import Dict, Any, Optional
 
 from langchain_core.prompts import ChatPromptTemplate, MessagesPlaceholder
 from app.agents.state import AgentState
@@ -55,6 +56,18 @@ def _safe_json_parse(raw_text: str) -> Dict[str, object]:
 
 
 _VALID_NODES = {"chat", "tool_use", "code_execution", "automation", "research"}
+_ABS_FILE_RE = re.compile(r"(?P<path>[A-Za-z]:\\[^\r\n]+?\.[A-Za-z0-9]+)")
+_REL_FILE_RE = re.compile(r"(?P<path>(?:app|tests|database|docs|config)[\\/][^\r\n]+?\.[A-Za-z0-9]+)")
+_TOOL_KEYWORD_RE = re.compile(r"[a-z0-9_]+", re.I)
+_TOOL_ALWAYS_INCLUDE = {
+    "read_file",
+    "write_file",
+    "execute_python",
+    "shell_command",
+    "web_search",
+    "parse_datetime",
+    "create_reminder",
+}
 
 def node_supervisor(state: AgentState, groq_service: GroqService, graph_service: Any) -> AgentState:
     """
@@ -126,7 +139,7 @@ def node_chat(state: AgentState, groq_service: GroqService, graph_service: Any) 
 # =====================================================================
 # 3. AUTOMATION NODE
 # =====================================================================
-def node_automation(state: AgentState, groq_service: GroqService, graph_service: Any) -> AgentState:
+def node_automation(state: AgentState, llm_service: Any, graph_service: Any) -> AgentState:
     """
     The engineer. Dedicated entirely to writing safe, effective PowerShell code.
     Not distracted by having to maintain a conversational persona.
@@ -168,7 +181,7 @@ def node_automation(state: AgentState, groq_service: GroqService, graph_service:
         ("human", "{question}"),
     ])
     
-    raw_response = groq_service._invoke_llm(prompt, [], automation_user)
+    raw_response = llm_service._invoke_llm(prompt, [], automation_user, model_task="reasoning")
     parsed = _safe_json_parse(raw_response)
     
     # Populate state with the planner's decisions
@@ -189,7 +202,7 @@ def node_automation(state: AgentState, groq_service: GroqService, graph_service:
 # =====================================================================
 # 4. CODE EXECUTION NODE
 # =====================================================================
-def node_code_execution(state: AgentState, groq_service: GroqService, graph_service: Any) -> AgentState:
+def node_code_execution(state: AgentState, llm_service: Any, graph_service: Any) -> AgentState:
     """
     The programmer. Dedicated to writing safe, effective Python code.
     Generates Python code to fulfill the user's request.
@@ -229,7 +242,7 @@ def node_code_execution(state: AgentState, groq_service: GroqService, graph_serv
         ("human", "{question}"),
     ])
     
-    raw_response = groq_service._invoke_llm(prompt, [], code_user)
+    raw_response = llm_service._invoke_llm(prompt, [], code_user, model_task="deepseek")
     parsed = _safe_json_parse(raw_response)
     
     # Populate state
@@ -247,10 +260,154 @@ def node_code_execution(state: AgentState, groq_service: GroqService, graph_serv
     return state
 
 
+def _extract_candidate_file_path(user_request: str) -> str:
+    text = (user_request or "").strip().strip("\"'")
+    for pattern in (_ABS_FILE_RE, _REL_FILE_RE):
+        match = pattern.search(text)
+        if match:
+            return match.group("path").strip().strip("\"'")
+    return ""
+
+
+def _fast_tool_plan(user_request: str, available_tools: list[dict[str, Any]]) -> Optional[dict[str, Any]]:
+    text = (user_request or "").strip()
+    lower = text.lower()
+    tool_names = {tool.get("name", "") for tool in available_tools}
+    candidate_path = _extract_candidate_file_path(text)
+
+    if "analyze_screen" in tool_names and any(
+        phrase in lower
+        for phrase in (
+            "what's on my screen",
+            "what is on my screen",
+            "analyze my screen",
+            "analyse my screen",
+            "what am i looking at",
+            "summarize my screen",
+            "summarise my screen",
+            "screen summary",
+        )
+    ):
+        return {
+            "mode": "run_tools",
+            "tool_plan": [{
+                "tool": "analyze_screen",
+                "parameters": {
+                    "question": text or "What is on this screen?",
+                    "detail_level": "detailed",
+                    "send_to_telegram": False,
+                },
+            }],
+            "assistant_response": "",
+        }
+
+    if "search_codebase" in tool_names:
+        for prefix in (
+            "search the codebase for ",
+            "search codebase for ",
+            "search the repo for ",
+            "search repo for ",
+        ):
+            if lower.startswith(prefix):
+                query = text[len(prefix):].strip().strip("\"'")
+                if query:
+                    return {
+                        "mode": "run_tools",
+                        "tool_plan": [{"tool": "search_codebase", "parameters": {"query": query}}],
+                        "assistant_response": "",
+                    }
+
+    if "get_file_summary" in tool_names and candidate_path:
+        if any(phrase in lower for phrase in ("summarize ", "summarise ", "file summary", "summarize file", "summarise file")):
+            return {
+                "mode": "run_tools",
+                "tool_plan": [{"tool": "get_file_summary", "parameters": {"file_path": candidate_path}}],
+                "assistant_response": "",
+            }
+
+    if "read_file" in tool_names and candidate_path:
+        if any(phrase in lower for phrase in ("read ", "show ", "open ", "display ")) and "summary" not in lower:
+            return {
+                "mode": "run_tools",
+                "tool_plan": [{"tool": "read_file", "parameters": {"path": candidate_path}}],
+                "assistant_response": "",
+            }
+
+    if "list_files" in tool_names:
+        if lower.startswith("list files") or lower.startswith("show files") or lower.startswith("list the files"):
+            directory = "."
+            for marker in (" in ", " under ", " inside "):
+                if marker in lower:
+                    directory = text[lower.index(marker) + len(marker):].strip().strip("\"'") or "."
+                    break
+            return {
+                "mode": "run_tools",
+                "tool_plan": [{"tool": "list_files", "parameters": {"path": directory}}],
+                "assistant_response": "",
+            }
+
+    if "review_latest_code" in tool_names and (
+        "review latest code" in lower or "review the latest code" in lower or "review latest changes" in lower
+    ):
+        return {
+            "mode": "run_tools",
+            "tool_plan": [{"tool": "review_latest_code", "parameters": {"repo_path": os.getcwd()}}],
+            "assistant_response": "",
+        }
+
+    return None
+
+
+def _select_relevant_tools(user_request: str, available_tools: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    request_tokens = {
+        token.lower()
+        for token in _TOOL_KEYWORD_RE.findall(user_request or "")
+        if len(token) > 2
+    }
+    if not request_tokens:
+        return available_tools
+
+    scored: list[tuple[int, dict[str, Any]]] = []
+    for tool in available_tools:
+        haystack = " ".join([
+            str(tool.get("name", "")),
+            str(tool.get("description", "")),
+            str(tool.get("category", "")),
+        ]).lower()
+        tool_tokens = set(_TOOL_KEYWORD_RE.findall(haystack))
+        score = len(request_tokens & tool_tokens)
+        if tool.get("name") in _TOOL_ALWAYS_INCLUDE:
+            score += 1
+        scored.append((score, tool))
+
+    matched = [tool for score, tool in sorted(scored, key=lambda item: item[0], reverse=True) if score > 0]
+    if not matched:
+        return available_tools
+
+    selected: list[dict[str, Any]] = []
+    seen = set()
+    for tool in matched:
+        name = tool.get("name", "")
+        if name in seen:
+            continue
+        selected.append(tool)
+        seen.add(name)
+        if len(selected) >= 18:
+            break
+
+    for tool in available_tools:
+        name = tool.get("name", "")
+        if name in _TOOL_ALWAYS_INCLUDE and name not in seen:
+            selected.append(tool)
+            seen.add(name)
+
+    return selected or available_tools
+
+
 # =====================================================================
 # 5. TOOL USE NODE
 # =====================================================================
-def node_tool_use(state: AgentState, groq_service: GroqService, tool_executor: ToolExecutorService) -> AgentState:
+def node_tool_use(state: AgentState, llm_service: Any, tool_executor: ToolExecutorService) -> AgentState:
     """
     The tool orchestrator. Plans and executes multi-step tool workflows.
     Can chain tools together (e.g., read file → process with Python → write results).
@@ -259,10 +416,18 @@ def node_tool_use(state: AgentState, groq_service: GroqService, tool_executor: T
     
     user_request = state.get("user_request", "")
     available_tools = tool_executor.get_available_tools()
+    fast_plan = _fast_tool_plan(user_request, available_tools)
+    if fast_plan is not None:
+        logger.info("[Tool Use Node] Using deterministic fast tool plan")
+        state["mode"] = "run_tools"
+        state["tool_plan"] = fast_plan["tool_plan"]
+        state["assistant_response"] = fast_plan.get("assistant_response", "")
+        return state
+    prompt_tools = _select_relevant_tools(user_request, available_tools)
     
     tool_list = "\n".join([
         f"- {t['name']}: {t['description']} (category: {t['category']}, dangerous: {t['dangerous']})"
-        for t in available_tools
+        for t in prompt_tools
     ])
 
     env_ctx = _get_user_env_context()
@@ -411,10 +576,10 @@ def node_tool_use(state: AgentState, groq_service: GroqService, tool_executor: T
     )
     
     # Use _get_completion directly to avoid ChatPromptTemplate escaping issues
-    raw_response = groq_service._get_completion([
+    raw_response = llm_service._get_completion([
         {"role": "system", "content": tool_system},
         {"role": "user", "content": tool_user},
-    ])
+    ], model_task="reasoning")
     parsed = _safe_json_parse(raw_response)
     
     # Populate state
@@ -446,6 +611,10 @@ def node_reasoning(state: AgentState, groq_service: GroqService, graph_service: 
     The thinker. Queries the Knowledge Graph to find hidden connections
     and paths between entities mentioned in the user request.
     """
+    if state.get("skip_graph_reasoning"):
+        logger.info("[Reasoning Node] Skipping graph reasoning for fast-path request")
+        return state
+
     user_req = state.get("user_request", "")
     if not user_req or not graph_service:
         return state

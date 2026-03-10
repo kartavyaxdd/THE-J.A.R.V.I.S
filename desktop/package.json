@@ -1,0 +1,50 @@
+{
+  "name": "jarvis-desktop-shell",
+  "version": "0.1.0",
+  "private": true,
+  "main": "main.js",
+  "author": "J.A.R.V.I.S",
+  "description": "Native desktop shell for J.A.R.V.I.S using Electron.",
+  "scripts": {
+    "dev": "concurrently -k \"npm:dev:frontend\" \"npm:dev:electron\"",
+    "dev:frontend": "npm --prefix \"../new frontend\" run dev",
+    "dev:electron": "wait-on tcp:5173 && cross-env JARVIS_DESKTOP_DEV=1 electron .",
+    "build:frontend": "npm --prefix \"../new frontend\" run build",
+    "start": "npm run build:frontend && electron .",
+    "package": "npm run build:frontend && electron-builder"
+  },
+  "dependencies": {
+    "electron-store": "^10.1.0"
+  },
+  "devDependencies": {
+    "concurrently": "^9.2.1",
+    "cross-env": "^7.0.3",
+    "electron": "^35.1.4",
+    "electron-builder": "^26.0.12",
+    "wait-on": "^8.0.3"
+  },
+  "build": {
+    "appId": "com.jarvis.desktop",
+    "productName": "J.A.R.V.I.S Desktop",
+    "directories": {
+      "output": "dist"
+    },
+    "files": [
+      "main.js",
+      "preload.js"
+    ],
+    "extraResources": [
+      {
+        "from": "../new frontend/dist",
+        "to": "frontend"
+      }
+    ],
+    "win": {
+      "signAndEditExecutable": false,
+      "verifyUpdateCodeSignature": false,
+      "target": [
+        "nsis"
+      ]
+    }
+  }
+}

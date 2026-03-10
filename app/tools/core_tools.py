@@ -17,6 +17,10 @@ from app.services.self_learning_service import SelfLearningService
 from app.services.vision_service import VisionService
 from app.services.screen_service import ScreenService
 from app.services.document_ingestion_service import DocumentIngestionService
+from app.services.codebase_service import CodebaseService
+from app.services.code_review_service import CodeReviewService
+from app.services.overnight_improvement_service import OvernightImprovementService
+from app.services.testing_service import TestingService
 from app.services.goal_service import GoalService
 from app.services.fact_checker import FactChecker
 from app.services.telegram_service import TelegramService
@@ -473,9 +477,25 @@ class AnalyzeImageTool(Tool):
         )
         super().__init__(schema)
 
-    def execute(self, path: str, question: str = "What is in this image? Describe it concisely.") -> Dict[str, Any]:
+    def execute(
+        self,
+        path: Optional[str] = None,
+        question: str = "What is in this image? Describe it concisely.",
+        image_path: Optional[str] = None,
+        file_path: Optional[str] = None,
+    ) -> Dict[str, Any]:
         try:
-            result = self.vision.describe_image_file(path, prompt=question or "What is in this image? Describe it concisely.")
+            target_path = path or image_path or file_path
+            if not target_path:
+                return {
+                    "status": "error",
+                    "output": "",
+                    "error": "Missing image path. Use 'path', 'image_path', or 'file_path'.",
+                }
+            result = self.vision.describe_image_file(
+                target_path,
+                prompt=question or "What is in this image? Describe it concisely.",
+            )
             return {
                 "status": "ok",
                 "output": result,
@@ -1607,6 +1627,270 @@ class ManageTriggersTool(Tool):
             return {"status": "error", "output": "", "error": str(e)}
 
 
+class SearchCodebaseTool(Tool):
+    """Search the indexed codebase."""
+
+    def __init__(self, codebase_service: CodebaseService):
+        self.codebase_service = codebase_service
+        schema = ToolSchema(
+            name="search_codebase",
+            description="Search the indexed codebase for relevant files, functions, and snippets.",
+            category=ToolCategory.RESEARCH,
+            parameters=[
+                ToolParameter("query", str, "Natural-language code search query", required=True),
+            ],
+            returns="Top code search results as formatted text",
+        )
+        super().__init__(schema)
+
+    def execute(self, query: str) -> Dict[str, Any]:
+        try:
+            results = self.codebase_service.query_codebase(query, top_k=5)
+            if not results:
+                return {"status": "ok", "output": "No indexed code results found.", "error": ""}
+
+            lines: List[str] = []
+            for index, item in enumerate(results, start=1):
+                snippet = item.get("content", "").strip().replace("\r", "")
+                snippet = "\n".join(snippet.splitlines()[:8]).strip()
+                lines.append(
+                    f"{index}. {item.get('file_path')} "
+                    f"(lines {item.get('start_line')}-{item.get('end_line')}, "
+                    f"language={item.get('language')}, symbol={item.get('function_name') or 'n/a'}, "
+                    f"score={item.get('similarity_score'):.4f})\n{snippet}"
+                )
+
+            return {"status": "ok", "output": "\n\n".join(lines), "error": ""}
+        except Exception as e:
+            logger.exception("search_codebase failed")
+            return {"status": "error", "output": "", "error": str(e)}
+
+
+class GetFileSummaryTool(Tool):
+    """Summarize an indexed file."""
+
+    def __init__(self, codebase_service: CodebaseService):
+        self.codebase_service = codebase_service
+        schema = ToolSchema(
+            name="get_file_summary",
+            description="Summarize a file from the indexed codebase.",
+            category=ToolCategory.RESEARCH,
+            parameters=[
+                ToolParameter("file_path", str, "Absolute path to the indexed file", required=True),
+            ],
+            returns="Concise file summary",
+        )
+        super().__init__(schema)
+
+    def execute(self, file_path: str) -> Dict[str, Any]:
+        try:
+            summary = self.codebase_service.get_file_summary(file_path)
+            return {"status": "ok", "output": summary, "error": ""}
+        except Exception as e:
+            logger.exception("get_file_summary tool failed")
+            return {"status": "error", "output": "", "error": str(e)}
+
+
+class ReviewLatestCodeTool(Tool):
+    """Review the latest git diff for a repository."""
+
+    def __init__(self, code_review_service: CodeReviewService):
+        self.code_review_service = code_review_service
+        schema = ToolSchema(
+            name="review_latest_code",
+            description="Review the latest git diff in a repository and summarize quality, security, and improvements.",
+            category=ToolCategory.RESEARCH,
+            parameters=[
+                ToolParameter("repo_path", str, "Path to the git repository", required=True),
+            ],
+            returns="Concise code review summary",
+        )
+        super().__init__(schema)
+
+    def execute(self, repo_path: str) -> Dict[str, Any]:
+        try:
+            report = self.code_review_service.review_diff(repo_path)
+            top_suggestions: List[str] = []
+            for item in report.get("per_file", []):
+                for suggestion in item.get("suggestions", []):
+                    if suggestion not in top_suggestions:
+                        top_suggestions.append(suggestion)
+                    if len(top_suggestions) >= 3:
+                        break
+                if len(top_suggestions) >= 3:
+                    break
+
+            summary = (
+                f"Overall score: {report.get('overall_score', 0.0)}/10\n"
+                f"Files reviewed: {report.get('files_reviewed', 0)}\n"
+                f"Security warnings: {len(report.get('security_warnings', []))}"
+            )
+            if top_suggestions:
+                summary += "\nTop suggestions:\n" + "\n".join(f"- {item}" for item in top_suggestions)
+            return {"status": "ok", "output": summary, "error": ""}
+        except Exception as e:
+            logger.exception("review_latest_code failed")
+            return {"status": "error", "output": "", "error": str(e)}
+
+
+class GenerateTestsTool(Tool):
+    """Generate tests for a target file."""
+
+    def __init__(self, testing_service: TestingService):
+        self.testing_service = testing_service
+        schema = ToolSchema(
+            name="generate_tests",
+            description="Generate Python unittest tests for a target source file in a repository.",
+            category=ToolCategory.RESEARCH,
+            parameters=[
+                ToolParameter("repo_path", str, "Path to the repository root", required=True),
+                ToolParameter("target_path", str, "Path to the file to test", required=True),
+                ToolParameter("framework", str, "Test framework to use", required=False, default="unittest"),
+            ],
+            returns="Generated test file path and summary",
+        )
+        super().__init__(schema)
+
+    def execute(self, repo_path: str, target_path: str, framework: str = "unittest") -> Dict[str, Any]:
+        try:
+            result = self.testing_service.generate_tests(repo_path, target_path, framework=framework)
+            output = (
+                f"Generated tests: {result.get('generated_test_path')}\n"
+                f"Summary: {result.get('summary', '')}"
+            )
+            return {"status": "ok", "output": output, "error": ""}
+        except Exception as e:
+            logger.exception("generate_tests failed")
+            return {"status": "error", "output": "", "error": str(e)}
+
+
+class RunTestSuiteTool(Tool):
+    """Run the unittest suite for a repository."""
+
+    def __init__(self, testing_service: TestingService):
+        self.testing_service = testing_service
+        schema = ToolSchema(
+            name="run_test_suite",
+            description="Run the Python unittest suite for a repository, optionally scoped to one test module.",
+            category=ToolCategory.RESEARCH,
+            parameters=[
+                ToolParameter("repo_path", str, "Path to the repository root", required=True),
+                ToolParameter("test_path", str, "Optional path to a specific test file", required=False, default=None),
+            ],
+            returns="Test run summary with run ID and pass/fail counts",
+        )
+        super().__init__(schema)
+
+    def execute(self, repo_path: str, test_path: Optional[str] = None) -> Dict[str, Any]:
+        try:
+            result = self.testing_service.run_tests(repo_path, test_path=test_path)
+            output = (
+                f"Run ID: {result.get('run_id')}\n"
+                f"Status: {result.get('status')}\n"
+                f"Passed: {result.get('passed', 0)}\n"
+                f"Failed: {result.get('failed', 0)}"
+            )
+            return {"status": "ok", "output": output, "error": ""}
+        except Exception as e:
+            logger.exception("run_test_suite failed")
+            return {"status": "error", "output": "", "error": str(e)}
+
+
+class ExplainTestFailuresTool(Tool):
+    """Explain failures from a saved test run."""
+
+    def __init__(self, testing_service: TestingService):
+        self.testing_service = testing_service
+        schema = ToolSchema(
+            name="explain_test_failures",
+            description="Explain the likely causes of failures from a saved test run.",
+            category=ToolCategory.RESEARCH,
+            parameters=[
+                ToolParameter("repo_path", str, "Path to the repository root", required=True),
+                ToolParameter("run_id", str, "Saved test run ID", required=True),
+            ],
+            returns="Concise failure explanation",
+        )
+        super().__init__(schema)
+
+    def execute(self, repo_path: str, run_id: str) -> Dict[str, Any]:
+        try:
+            result = self.testing_service.explain_test_failures(repo_path, run_id)
+            lines = [result.get("summary", "No explanation available.")]
+            for item in result.get("likely_causes", [])[:3]:
+                lines.append(f"- {item}")
+            return {"status": "ok", "output": "\n".join(lines), "error": ""}
+        except Exception as e:
+            logger.exception("explain_test_failures failed")
+            return {"status": "error", "output": "", "error": str(e)}
+
+
+class CompareTestRegressionsTool(Tool):
+    """Compare two saved test runs for regressions."""
+
+    def __init__(self, testing_service: TestingService):
+        self.testing_service = testing_service
+        schema = ToolSchema(
+            name="compare_test_regressions",
+            description="Compare two saved test runs and summarize regressions or improvements.",
+            category=ToolCategory.RESEARCH,
+            parameters=[
+                ToolParameter("repo_path", str, "Path to the repository root", required=True),
+                ToolParameter("baseline_run_id", str, "Baseline test run ID", required=True),
+                ToolParameter("candidate_run_id", str, "Candidate test run ID", required=True),
+            ],
+            returns="Regression comparison summary",
+        )
+        super().__init__(schema)
+
+    def execute(self, repo_path: str, baseline_run_id: str, candidate_run_id: str) -> Dict[str, Any]:
+        try:
+            result = self.testing_service.compare_regressions(repo_path, baseline_run_id, candidate_run_id)
+            output = (
+                f"{result.get('summary', '')}\n"
+                f"Added failures: {len(result.get('added_failures', []))}\n"
+                f"Fixed failures: {len(result.get('fixed_failures', []))}"
+            )
+            return {"status": "ok", "output": output.strip(), "error": ""}
+        except Exception as e:
+            logger.exception("compare_test_regressions failed")
+            return {"status": "error", "output": "", "error": str(e)}
+
+
+class RunOvernightImprovementTool(Tool):
+    """Trigger the overnight self-improvement loop manually."""
+
+    def __init__(self, overnight_service: OvernightImprovementService):
+        self.overnight_service = overnight_service
+        schema = ToolSchema(
+            name="run_overnight_improvement",
+            description="Run Jarvis overnight self-improvement now and return a concise summary.",
+            category=ToolCategory.RESEARCH,
+            parameters=[
+                ToolParameter("reason", str, "Optional reason for the manual overnight run", required=False, default="manual"),
+            ],
+            returns="Overnight run summary",
+        )
+        super().__init__(schema)
+
+    def execute(self, reason: str = "manual") -> Dict[str, Any]:
+        try:
+            report = self.overnight_service.trigger_now(reason=reason or "manual")
+            if report.get("status") in {"busy", "skipped"}:
+                return {"status": "ok", "output": report.get("message", ""), "error": ""}
+
+            output = (
+                f"Run ID: {report.get('run_id')}\n"
+                f"Status: {report.get('status')}\n"
+                f"Applied changes: {len(report.get('applied_changes', []))}\n"
+                f"Summary: {report.get('summary', '')}"
+            )
+            return {"status": "ok", "output": output, "error": ""}
+        except Exception as e:
+            logger.exception("run_overnight_improvement failed")
+            return {"status": "error", "output": "", "error": str(e)}
+
+
 def create_core_tools(
     code_execution_service: CodeExecutionService,
     automation_service: AutomationService,
@@ -1623,6 +1907,10 @@ def create_core_tools(
     fact_checker: Optional[FactChecker] = None,
     long_term_memory=None,
     telegram_service: Optional[TelegramService] = None,
+    codebase_service: Optional[CodebaseService] = None,
+    code_review_service: Optional[CodeReviewService] = None,
+    testing_service: Optional[TestingService] = None,
+    overnight_service: Optional[OvernightImprovementService] = None,
 ) -> List[Tool]:
     """
     Create and return all core tools.
@@ -1665,6 +1953,18 @@ def create_core_tools(
         tools.append(GetProjectContextTool(graph_service))
     if telegram_service:
         tools.append(SendToTelegramTool(telegram_service))
+    if codebase_service:
+        tools.append(SearchCodebaseTool(codebase_service))
+        tools.append(GetFileSummaryTool(codebase_service))
+    if code_review_service:
+        tools.append(ReviewLatestCodeTool(code_review_service))
+    if testing_service:
+        tools.append(GenerateTestsTool(testing_service))
+        tools.append(RunTestSuiteTool(testing_service))
+        tools.append(ExplainTestFailuresTool(testing_service))
+        tools.append(CompareTestRegressionsTool(testing_service))
+    if overnight_service:
+        tools.append(RunOvernightImprovementTool(overnight_service))
 
     # Always add trigger management tool
     tools.append(ManageTriggersTool())

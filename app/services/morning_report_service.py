@@ -13,7 +13,7 @@ Triggers on first login of the day or manual request.
 import json
 import logging
 from collections import Counter
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Dict, Optional
 
@@ -149,6 +149,7 @@ class MorningReportService:
             "mood": self.memory_service.get_current_mood() if self.memory_service else "unknown",
             "patterns": self._analyze_patterns(),
             "smart_reminders": self._analyze_smart_reminders(),
+            "overnight": self._analyze_overnight_run(),
         }
         
         return report
@@ -236,7 +237,7 @@ class MorningReportService:
             
             yesterday_learnings = [
                 entry for entry in journal 
-                if entry.get("timestamp", 0) >= yesterday_ts
+                if self._learning_entry_timestamp(entry) >= yesterday_ts
             ]
             
             facts_extracted = len(yesterday_learnings)
@@ -251,6 +252,22 @@ class MorningReportService:
         except Exception as e:
             logger.error("Error analyzing learnings: %s", e)
             return {"error": str(e)}
+
+    def _learning_entry_timestamp(self, entry: Dict) -> float:
+        """Normalize self-learning journal timestamps across legacy and current formats."""
+        raw = entry.get("timestamp")
+        if isinstance(raw, (int, float)):
+            return float(raw)
+        extracted_at = entry.get("extracted_at")
+        if isinstance(extracted_at, str) and extracted_at:
+            try:
+                dt = datetime.fromisoformat(extracted_at)
+                if dt.tzinfo is None:
+                    return dt.timestamp()
+                return dt.astimezone(timezone.utc).timestamp()
+            except Exception:
+                return 0.0
+        return 0.0
 
     def _analyze_patterns(self) -> Dict:
         """Pattern + inactivity analysis for proactive intelligence."""
@@ -305,6 +322,28 @@ class MorningReportService:
             logger.error("Error analyzing stats: %s", e)
             return {"error": str(e)}
 
+    def _analyze_overnight_run(self) -> Dict:
+        """Load the latest overnight self-improvement summary if present."""
+        try:
+            overnight_dir = self._database_dir / "overnight_runs"
+            reports = sorted(overnight_dir.glob("*/report.json"), reverse=True)
+            if not reports:
+                return {"available": False}
+            latest = json.loads(reports[0].read_text(encoding="utf-8"))
+            return {
+                "available": True,
+                "run_id": latest.get("run_id"),
+                "status": latest.get("status"),
+                "summary": latest.get("summary", ""),
+                "applied_changes": latest.get("applied_changes", []),
+                "baseline_failed": latest.get("baseline_validation", {}).get("failed", 0),
+                "candidate_failed": latest.get("validation_after", {}).get("failed", 0),
+                "completed_at": latest.get("completed_at"),
+            }
+        except Exception as e:
+            logger.error("Error analyzing overnight run: %s", e)
+            return {"available": False, "error": str(e)}
+
     def _generate_telegram_summary(self, report: Dict) -> str:
         """Generate a concise Telegram-friendly summary."""
         lines = [
@@ -357,6 +396,17 @@ class MorningReportService:
             lines.append("<b>⏰ SMART REMINDERS</b>")
             lines.append(f"• Pending reminders: {smart.get('total_pending', 0)}")
             lines.append(f"• Smart reminders: {smart.get('smart_pending', 0)}")
+            lines.append("")
+
+        overnight = report.get("overnight", {})
+        if overnight.get("available"):
+            lines.append("<b>🌙 OVERNIGHT SELF-IMPROVEMENT</b>")
+            lines.append(f"• Status: {overnight.get('status', 'unknown')}")
+            lines.append(f"• Applied changes: {len(overnight.get('applied_changes', []))}")
+            lines.append(f"• Baseline failed: {overnight.get('baseline_failed', 0)}")
+            lines.append(f"• Candidate failed: {overnight.get('candidate_failed', 0)}")
+            if overnight.get("summary"):
+                lines.append(f"• {overnight.get('summary')}")
             lines.append("")
         
         conv = report.get("yesterday_conversations", {})
@@ -496,6 +546,20 @@ class MorningReportService:
                 lines.append(f"- Smart pending: {smart.get('smart_pending', 0)}")
                 for r in smart.get("next_smart", [])[:5]:
                     lines.append(f"  - {r.get('message', '')} @ {r.get('scheduled_at', '')}")
+                lines.append("")
+
+            overnight = report.get("overnight", {})
+            if overnight.get("available"):
+                lines.extend(["---", "", "## 🌙 Overnight Self-Improvement", ""])
+                lines.append(f"- Run ID: {overnight.get('run_id', '')}")
+                lines.append(f"- Status: {overnight.get('status', 'unknown')}")
+                lines.append(f"- Applied changes: {len(overnight.get('applied_changes', []))}")
+                lines.append(f"- Baseline failed: {overnight.get('baseline_failed', 0)}")
+                lines.append(f"- Candidate failed: {overnight.get('candidate_failed', 0)}")
+                if overnight.get("summary"):
+                    lines.append(f"- Summary: {overnight.get('summary')}")
+                for change in overnight.get("applied_changes", [])[:5]:
+                    lines.append(f"  - {change.get('file_path', '')}: {change.get('goal', '')}")
                 lines.append("")
                 
                 if learnings.get("recent_learnings"):

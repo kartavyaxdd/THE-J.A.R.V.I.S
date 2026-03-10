@@ -6,7 +6,8 @@ import asyncio
 import time
 import re
 import uuid
-from typing import Dict, List, Optional, Any, Callable
+from typing import Dict, List, Optional, Any, Callable, Set
+from collections import deque
 from pathlib import Path
 from datetime import datetime, timezone, timedelta
 from enum import Enum
@@ -41,6 +42,7 @@ class StepResult:
     result: Optional[Dict] = None
     error: Optional[str] = None
     retry_count: int = 0
+    skipped_reason: Optional[str] = None
 
 
 class InputSanitizer:
@@ -636,55 +638,110 @@ class RobustWorkflowExecutor:
             # Initialize variable context
             context = self._build_context(workflow, inputs)
             
-            # Execute steps
-            for i, step in enumerate(workflow.steps):
-                # Check for cancellation
+            # Execute as a graph (next_steps aware) with bounded parallelism.
+            step_map: Dict[str, WorkflowStep] = {s.id: s for s in workflow.steps}
+            incoming_counts: Dict[str, int] = {s.id: 0 for s in workflow.steps}
+            for s in workflow.steps:
+                for nxt in (s.next_steps or []):
+                    if nxt in incoming_counts:
+                        incoming_counts[nxt] += 1
+
+            roots = [sid for sid, count in incoming_counts.items() if count == 0]
+            if not roots and workflow.steps:
+                roots = [workflow.steps[0].id]
+
+            pending_incoming = dict(incoming_counts)
+            ready = deque(roots)
+            enqueued = set(roots)
+            executed: Set[str] = set()
+            max_parallel = min(max(1, workflow.max_concurrent_steps or 1), 8)
+
+            while ready:
                 if self._cancellation_flags.get(execution.id, False):
                     execution.status = "cancelled"
-                    logger.info(f"Workflow {workflow.id} cancelled at step {i+1}")
+                    logger.info(f"Workflow {workflow.id} cancelled")
                     break
-                
-                # Check timeout
+
                 try:
                     elapsed = (datetime.now(timezone.utc) - datetime.fromisoformat(execution.started_at)).total_seconds()
                 except (ValueError, TypeError):
                     elapsed = 0
-                
                 if elapsed > timeout_seconds:
                     execution.status = "timeout"
                     execution.error_message = f"Workflow timed out after {timeout_seconds}s"
                     logger.warning(f"Workflow {workflow.id} timed out")
                     break
-                
-                # Execute step with retries
-                step_result = await self._execute_step_with_retry(
-                    execution.id, step, context
+
+                batch: List[str] = []
+                while ready and len(batch) < max_parallel:
+                    sid = ready.popleft()
+                    if sid in executed:
+                        continue
+                    batch.append(sid)
+
+                if not batch:
+                    continue
+
+                results = await asyncio.gather(
+                    *[
+                        self._execute_step_with_retry(
+                            execution.id,
+                            step_map[sid],
+                            context,
+                        )
+                        for sid in batch
+                    ]
                 )
-                
-                # Store step result
-                execution.step_results[step.id] = step_result.__dict__
-                execution.steps_executed += 1
-                
-                # Update context with step output
-                if step_result.status == "completed" and step_result.result:
-                    context[f"step_{step.id}"] = step_result.result
-                
-                # Call callback safely
-                if on_step_complete:
-                    try:
-                        await on_step_complete(step, step_result)
-                    except Exception as e:
-                        logger.warning(f"Step callback error: {e}")
-                
-                # Handle step failure
-                if step_result.status == "failed":
-                    on_error = step.on_error or "stop"
-                    if on_error == "stop":
-                        execution.status = "failed"
-                        execution.error_step_id = step.id
-                        execution.error_message = step_result.error
-                        break
-                    # "continue" - move to next step
+
+                for sid, step_result in zip(batch, results):
+                    step = step_map[sid]
+                    executed.add(sid)
+                    execution.step_results[sid] = step_result.__dict__
+                    execution.steps_executed += 1
+
+                    if step_result.status == "completed" and step_result.result is not None:
+                        context[f"step_{sid}"] = step_result.result
+
+                    if on_step_complete:
+                        try:
+                            cb_result = on_step_complete(step, step_result)
+                            if asyncio.iscoroutine(cb_result):
+                                await cb_result
+                        except Exception as e:
+                            logger.warning(f"Step callback error: {e}")
+
+                    if step_result.status == "failed":
+                        on_error = step.on_error or "stop"
+                        if on_error == "stop":
+                            execution.status = "failed"
+                            execution.error_step_id = sid
+                            execution.error_message = step_result.error
+                            break
+
+                    next_targets = self._determine_next_targets(step, step_result)
+                    for nxt in next_targets:
+                        if nxt not in pending_incoming:
+                            continue
+                        pending_incoming[nxt] = max(0, pending_incoming[nxt] - 1)
+                        if pending_incoming[nxt] == 0 and nxt not in executed and nxt not in enqueued:
+                            ready.append(nxt)
+                            enqueued.add(nxt)
+
+                if execution.status == "failed":
+                    break
+
+            unresolved = [s.id for s in workflow.steps if s.id not in executed]
+            for sid in unresolved:
+                if sid in execution.step_results:
+                    continue
+                execution.step_results[sid] = StepResult(
+                    step_id=sid,
+                    step_name=step_map[sid].name or sid,
+                    status="skipped",
+                    started_at=datetime.now(timezone.utc).isoformat(),
+                    finished_at=datetime.now(timezone.utc).isoformat(),
+                    skipped_reason="unreachable_or_not_selected",
+                ).__dict__
             
             # Mark completed if not failed/cancelled/timeout
             if execution.status == "running":
@@ -742,7 +799,18 @@ class RobustWorkflowExecutor:
         context: dict
     ) -> StepResult:
         """Execute a single step with retry logic."""
-        
+        if step.conditions and not self._evaluate_step_condition(step.conditions, context):
+            now_iso = datetime.now(timezone.utc).isoformat()
+            return StepResult(
+                step_id=step.id,
+                step_name=step.name or step.id,
+                status="skipped",
+                started_at=now_iso,
+                finished_at=now_iso,
+                duration_ms=0,
+                skipped_reason="condition_not_met",
+            )
+
         # Get retry config safely
         max_retries = 0
         initial_delay = 1.0
@@ -770,18 +838,12 @@ class RobustWorkflowExecutor:
                 # Resolve variables in params
                 resolved_params = self._resolve_vars(step.action.params or {}, context)
                 
-                # Create action dict
-                action_dict = {
-                    "type": step.action.type,
-                    "params": InputSanitizer.sanitize_dict(resolved_params)
-                }
-                
                 # Execute with timeout
                 timeout = step.timeout_seconds or 300
                 timeout = min(max(1, timeout), 3600)  # Clamp 1s - 1h
-                
+
                 result = await asyncio.wait_for(
-                    self.executor.execute(action_dict, context),
+                    self._execute_action(step.action.type, resolved_params, context),
                     timeout=timeout
                 )
                 
@@ -844,39 +906,130 @@ class RobustWorkflowExecutor:
         
         return context
     
-    def _resolve_vars(self, obj: Any, context: dict) -> Any:
-        """Resolve {{variable}} placeholders in objects."""
-        if isinstance(obj, str):
-            # Replace {{variable}} patterns
-            for key, val in context.items():
-                if val is None:
+    async def _execute_action(self, action_type: str, params: Dict[str, Any], context: dict) -> Dict[str, Any]:
+        """Execute action including workflow-native control-flow actions."""
+        if action_type == "condition":
+            expr = params.get("expr", "") or params.get("condition", "")
+            matched = self._evaluate_expr(expr, context) if expr else bool(params.get("value", False))
+            return {"success": True, "matched": matched, "expr": expr}
+
+        if action_type == "switch":
+            raw_value = params.get("value")
+            switch_value = self._resolve_vars(raw_value, context)
+            case_key = str(switch_value)
+            cases = params.get("cases", {}) or {}
+            matched_target = cases.get(case_key, params.get("default"))
+            return {
+                "success": True,
+                "value": switch_value,
+                "case": case_key,
+                "target": matched_target,
+            }
+
+        if action_type == "parallel":
+            sub_actions = params.get("actions", [])
+            if not isinstance(sub_actions, list) or not sub_actions:
+                return {"success": False, "error": "parallel action requires non-empty actions[]"}
+            tasks = []
+            for sub in sub_actions:
+                if not isinstance(sub, dict) or "type" not in sub:
                     continue
-                    
-                placeholder = f"{{{{{key}}}}}"
-                if placeholder in obj:
-                    obj = obj.replace(placeholder, str(val))
-                
-                # Also support inputs.key
-                input_placeholder = f"{{{{inputs.{key}}}}}"
-                if input_placeholder in obj:
-                    obj = obj.replace(input_placeholder, str(val))
-                
-                # Also support step_X.key patterns
-                if key.startswith("step_") and isinstance(val, dict):
-                    for k, v in val.items():
-                        if v is None:
-                            continue
-                        pattern = f"{{{{{key}.{k}}}}}"
-                        if pattern in obj:
-                            obj = obj.replace(pattern, str(v))
-            return obj
-        
-        elif isinstance(obj, dict):
+                sub_params = self._resolve_vars(sub.get("params", {}), context)
+                tasks.append(self.executor.execute({"type": sub.get("type"), "params": sub_params}, context))
+            results = await asyncio.gather(*tasks, return_exceptions=True)
+            normalized = []
+            all_ok = True
+            for item in results:
+                if isinstance(item, Exception):
+                    all_ok = False
+                    normalized.append({"success": False, "error": str(item)})
+                else:
+                    ok = bool(item.get("success", True))
+                    all_ok = all_ok and ok
+                    normalized.append(item)
+            return {"success": all_ok, "results": normalized}
+
+        action_dict = {
+            "type": action_type,
+            "params": InputSanitizer.sanitize_dict(params or {}),
+        }
+        return await self.executor.execute(action_dict, context)
+
+    def _evaluate_step_condition(self, condition: Any, context: dict) -> bool:
+        cond_type = getattr(condition, "type", None) or (condition.get("type") if isinstance(condition, dict) else "simple")
+        expr = getattr(condition, "expr", None) or (condition.get("expr") if isinstance(condition, dict) else "")
+        if not expr:
+            return True
+        if cond_type in ("simple", "time"):
+            return self._evaluate_expr(expr, context)
+        return self._evaluate_expr(expr, context)
+
+    def _evaluate_expr(self, expr: str, context: dict) -> bool:
+        if not isinstance(expr, str) or not expr.strip():
+            return True
+        resolved_expr = self._resolve_vars(expr, context)
+        value = str(resolved_expr).strip().lower()
+        if value in ("true", "1", "yes", "on"):
+            return True
+        if value in ("false", "0", "no", "off", "none", "null", ""):
+            return False
+        return bool(resolved_expr)
+
+    def _determine_next_targets(self, step: WorkflowStep, step_result: StepResult) -> List[str]:
+        default_next = list(step.next_steps or [])
+        result = step_result.result if isinstance(step_result.result, dict) else {}
+
+        if step.action.type == "condition":
+            params = step.action.params or {}
+            true_next = params.get("true_next")
+            false_next = params.get("false_next")
+            matched = bool(result.get("matched"))
+            if matched and true_next:
+                return [true_next] if isinstance(true_next, str) else list(true_next)
+            if not matched and false_next:
+                return [false_next] if isinstance(false_next, str) else list(false_next)
+            if len(default_next) >= 2:
+                return [default_next[0]] if matched else [default_next[1]]
+            return default_next
+
+        if step.action.type == "switch":
+            target = result.get("target")
+            if isinstance(target, str) and target:
+                return [target]
+            if isinstance(target, list):
+                return [x for x in target if isinstance(x, str)]
+
+        return default_next
+
+    def _resolve_vars(self, obj: Any, context: dict) -> Any:
+        """Resolve {{path.to.value}} placeholders against workflow context."""
+        if isinstance(obj, str):
+            def _lookup(path: str) -> Any:
+                cur: Any = context
+                for key in path.split("."):
+                    if isinstance(cur, dict):
+                        cur = cur.get(key)
+                    else:
+                        return None
+                return cur
+
+            def _replace(match: re.Match) -> str:
+                key = (match.group(1) or "").strip()
+                if not key:
+                    return ""
+                val = _lookup(key)
+                if val is None:
+                    return match.group(0)
+                return str(val)
+
+            return re.sub(r"\{\{\s*([^{}]+)\s*\}\}", _replace, obj)
+
+        if isinstance(obj, dict):
             return {k: self._resolve_vars(v, context) for k, v in obj.items()}
-        
-        elif isinstance(obj, list):
+
+        if isinstance(obj, list):
             return [self._resolve_vars(v, context) for v in obj]
-        
+
         return obj
     
     def cancel(self, execution_id: str) -> bool:
@@ -983,52 +1136,47 @@ class WorkflowService:
         workflow_id = re.sub(r'[^\w\-_.]', '', workflow_id)
         return self.store.delete_workflow(workflow_id)
     
-    async def execute(self, workflow_id: str, variables: dict = None) -> dict:
+    async def execute(self, workflow_id: str, variables: dict = None, persist: bool = True) -> dict:
         """Execute a workflow with full robustness."""
-        
+
         if not workflow_id:
             return {"error": "Workflow ID is required"}
-        
+
         workflow_id = re.sub(r'[^\w\-_.]', '', workflow_id)
-        
+
         workflow = self.get(workflow_id)
         if not workflow:
             return {"error": "Workflow not found"}
-        
+
         if not workflow.enabled:
             return {"error": "Workflow is disabled"}
-        
-        # Validate again
+
         is_valid, error = WorkflowValidator.validate_workflow(workflow)
         if not is_valid:
             return {"error": f"Invalid workflow: {error}"}
-        
-        # Sanitize variables
+
         variables = InputSanitizer.sanitize_dict(variables or {})
-        
+
         logger.info(f"Executing workflow: {workflow.name} ({workflow.id})")
-        
+
         timeout = workflow.timeout_seconds or 3600
-        timeout = min(max(1, timeout), 7200)  # Clamp 1s - 2h
-        
+        timeout = min(max(1, timeout), 7200)
+
         try:
             execution = await self.executor.execute(
                 workflow=workflow,
                 inputs=variables,
-                timeout_seconds=timeout
+                timeout_seconds=timeout,
             )
-            
-            # Save execution record
-            self.store.add_execution(execution)
-            
-            # Update workflow stats
-            workflow.execution_count += 1
-            workflow.last_executed = execution.started_at
-            if execution.status == "failed":
-                workflow.error_count += 1
-            
-            self.store.add_or_update(workflow)
-            
+
+            if persist:
+                self.store.add_execution(execution)
+                workflow.execution_count += 1
+                workflow.last_executed = execution.started_at
+                if execution.status == "failed":
+                    workflow.error_count += 1
+                self.store.add_or_update(workflow)
+
             return {
                 "execution_id": execution.id,
                 "status": execution.status,
@@ -1036,20 +1184,30 @@ class WorkflowService:
                 "total_steps": execution.steps_total,
                 "error": execution.error_message,
                 "duration_seconds": execution.duration_seconds,
-                "step_results": execution.step_results
+                "step_results": execution.step_results,
+                "persisted": persist,
             }
-            
+
         except Exception as e:
             logger.error(f"Workflow execution failed: {e}", exc_info=True)
             return {
                 "error": str(e)[:500],
-                "status": "failed"
+                "status": "failed",
             }
-    
+
     async def execute_workflow(self, workflow_id: str, request) -> dict:
-        """Execute workflow with request object."""
-        variables = request.variables if request else {}
-        return await self.execute(workflow_id, variables)
+        """Execute workflow with request object or dict payload."""
+        variables = {}
+        test_mode = False
+
+        if isinstance(request, dict):
+            variables = request.get("variables") or {}
+            test_mode = bool(request.get("test_mode", False))
+        elif request is not None:
+            variables = getattr(request, "variables", {}) or {}
+            test_mode = bool(getattr(request, "test_mode", False))
+
+        return await self.execute(workflow_id, variables, persist=not test_mode)
     
     def list_executions(self, workflow_id: str, limit: int = 50) -> dict:
         """List workflow executions."""
@@ -1093,3 +1251,11 @@ class WorkflowService:
             "active_executions": self.executor.get_active_count(),
             "timestamp": datetime.now(timezone.utc).isoformat()
         }
+
+
+
+
+
+
+
+

@@ -1,13 +1,22 @@
+param(
+    [switch]$Web,
+    [switch]$Desktop,
+    [switch]$DesktopDev
+)
+
 # ============================================================================
 #  J.A.R.V.I.S - One-Click Launcher
 #  Activates venv, starts FastAPI backend (serves built-in frontend at /)
 #  Usage: .\start.ps1
+#         .\start.ps1 -Web
+#         .\start.ps1 -Desktop
+#         .\start.ps1 -DesktopDev
 #
 #  OPTIONAL - Remote access (free, HTTPS, access from phone/TV/anywhere):
 #    1. Create free account at https://cloudflare.com → Zero Trust → Tunnels
 #    2. Download cloudflared.exe: https://github.com/cloudflare/cloudflared/releases
 #    3. Add to .env:  CLOUDFLARE_TUNNEL_TOKEN=<your token from Cloudflare dashboard>
-#    4. Place cloudflared.exe in this folder (or add it to PATH)
+#    4. Place cloudflared.exe in runtime/bin (or add it to PATH)
 #
 #  OPTIONAL - PIN protection (required when exposing to internet):
 #    Add to .env:  JARVIS_PIN=1234
@@ -22,6 +31,86 @@ if ($PSScriptRoot) {
 } else {
     # Fallback: assume script is in current directory
     $root = Get-Location | Select-Object -ExpandProperty Path
+}
+
+function Ensure-NpmDependencies {
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$Directory
+    )
+
+    $nodeModules = Join-Path $Directory "node_modules"
+    if (-Not (Test-Path $nodeModules)) {
+        Write-Host "        Installing npm dependencies in $Directory..." -ForegroundColor DarkGray
+        Push-Location $Directory
+        try {
+            & npm install
+        }
+        finally {
+            Pop-Location
+        }
+    }
+}
+
+if ((-Not $Web) -or $Desktop -or $DesktopDev) {
+    Write-Host ""
+    Write-Host "  +--------------------------------------------+" -ForegroundColor Cyan
+    Write-Host "  |        J.A.R.V.I.S DESKTOP LAUNCHER        |" -ForegroundColor Cyan
+    Write-Host "  +--------------------------------------------+" -ForegroundColor Cyan
+    Write-Host ""
+
+    $npmExe = Get-Command npm -ErrorAction SilentlyContinue
+    if (-Not $npmExe) {
+        Write-Host "  [!] npm not found in PATH." -ForegroundColor Red
+        Write-Host "      Install Node.js before launching desktop mode." -ForegroundColor Yellow
+        Read-Host "  Press Enter to exit"
+        exit 1
+    }
+
+    $desktopDir = Join-Path $root "desktop"
+    $frontendDir = Join-Path $root "new frontend"
+    $pythonExe = Join-Path $root ".venv\\Scripts\\python.exe"
+
+    if (-Not (Test-Path $desktopDir)) {
+        Write-Host "  [!] Desktop shell not found at $desktopDir" -ForegroundColor Red
+        Read-Host "  Press Enter to exit"
+        exit 1
+    }
+    if (-Not (Test-Path $frontendDir)) {
+        Write-Host "  [!] Frontend not found at $frontendDir" -ForegroundColor Red
+        Read-Host "  Press Enter to exit"
+        exit 1
+    }
+    if (-Not (Test-Path $pythonExe)) {
+        Write-Host "  [!] Python executable not found in .venv" -ForegroundColor Red
+        Write-Host "      Desktop mode expects the backend dependencies in .venv." -ForegroundColor Yellow
+        Read-Host "  Press Enter to exit"
+        exit 1
+    }
+
+    Write-Host "  [1/3] Checking desktop dependencies..." -ForegroundColor Yellow
+    Ensure-NpmDependencies -Directory $frontendDir
+    Ensure-NpmDependencies -Directory $desktopDir
+
+    Write-Host "  [2/3] Checking Python environment..." -ForegroundColor Yellow
+    Write-Host "        Using: $pythonExe" -ForegroundColor Green
+
+    Write-Host "  [3/3] Launching desktop shell..." -ForegroundColor Yellow
+    Push-Location $desktopDir
+    try {
+        if ($DesktopDev) {
+            Write-Host "        Mode: development (Vite + Electron)" -ForegroundColor DarkGray
+            & npm run dev
+        } else {
+            Write-Host "        Mode: local desktop shell" -ForegroundColor DarkGray
+            & npm run start
+        }
+    }
+    finally {
+        Pop-Location
+    }
+
+    exit $LASTEXITCODE
 }
 
 # ── Load .env for tunnel tokens ────────────────────────────────────────────
@@ -144,9 +233,12 @@ $tunnelUrl = $null
 if ($tunnelToken) {
     # Find cloudflared executable (local folder first, then PATH)
     $cloudflaredExe = $null
-    $localExe = Join-Path $root "cloudflared.exe"
+    $localExe = Join-Path $root "runtime\bin\cloudflared.exe"
+    $legacyLocalExe = Join-Path $root "cloudflared.exe"
     if (Test-Path $localExe) {
         $cloudflaredExe = $localExe
+    } elseif (Test-Path $legacyLocalExe) {
+        $cloudflaredExe = $legacyLocalExe
     } else {
         $found = Get-Command cloudflared -ErrorAction SilentlyContinue
         if ($found) { $cloudflaredExe = $found.Source }
@@ -168,14 +260,17 @@ if ($tunnelToken) {
     } else {
         Write-Host "  [!] cloudflared.exe not found." -ForegroundColor Yellow
         Write-Host "      Download from https://github.com/cloudflare/cloudflared/releases" -ForegroundColor Yellow
-        Write-Host "      and place it in: $root" -ForegroundColor Yellow
+        Write-Host "      and place it in: $(Join-Path $root 'runtime\bin')" -ForegroundColor Yellow
     }
 } elseif ($ngrokToken) {
     # ── ngrok tunnel (free, no credit card required) ───────────────────────
     $ngrokExe = $null
-    $localNgrok = Join-Path $root "ngrok.exe"
+    $localNgrok = Join-Path $root "runtime\bin\ngrok.exe"
+    $legacyLocalNgrok = Join-Path $root "ngrok.exe"
     if (Test-Path $localNgrok) {
         $ngrokExe = $localNgrok
+    } elseif (Test-Path $legacyLocalNgrok) {
+        $ngrokExe = $legacyLocalNgrok
     } else {
         $found = Get-Command ngrok -ErrorAction SilentlyContinue
         if ($found) { $ngrokExe = $found.Source }
@@ -216,7 +311,7 @@ if ($tunnelToken) {
     } else {
         Write-Host "  [!] ngrok.exe not found." -ForegroundColor Yellow
         Write-Host "      Download from https://ngrok.com/download" -ForegroundColor Yellow
-        Write-Host "      and place ngrok.exe in: $root" -ForegroundColor Yellow
+        Write-Host "      and place ngrok.exe in: $(Join-Path $root 'runtime\bin')" -ForegroundColor Yellow
     }
 } else {
     Write-Host "  [TIP] Add NGROK_AUTH_TOKEN=<token> to .env for free remote access" -ForegroundColor DarkGray

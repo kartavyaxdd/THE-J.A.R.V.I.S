@@ -120,6 +120,18 @@ GROQ_MODEL_MAIN = os.getenv("GROQ_MODEL_MAIN", GROQ_MODEL)  # defaults to GROQ_M
 GROQ_MODEL_VISION = os.getenv("GROQ_MODEL_VISION", "meta-llama/llama-4-scout-17b-16e-instruct")
 
 # ============================================================================
+# NVIDIA NIM CONFIGURATION
+# ============================================================================
+# NVIDIA NIM exposes an OpenAI-compatible API surface. We use it for larger
+# coding/review models while keeping Groq for cheap routing and fast tasks.
+
+NIM_API_KEY = os.getenv("NIM_API_KEY", "").strip()
+NIM_BASE_URL = os.getenv("NIM_BASE_URL", "https://integrate.api.nvidia.com/v1").strip()
+NIM_MODEL_DEEPSEEK = os.getenv("NIM_MODEL_DEEPSEEK", "deepseek-ai/deepseek-v3.2")
+NIM_MODEL_KIMI = os.getenv("NIM_MODEL_KIMI", "moonshotai/kimi-k2-thinking")
+NIM_MODEL_VISION = os.getenv("NIM_MODEL_VISION", "qwen/qwen2.5-vl-7b-instruct")
+
+# ============================================================================
 # OLLAMA (local fallback for vision when Groq fails)
 # ============================================================================
 # Pull with: ollama pull llava:7b  (recommended). Alternatives: llava:13b (better quality), llava:34b (best, needs more RAM).

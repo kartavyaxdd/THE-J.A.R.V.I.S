@@ -217,6 +217,7 @@ class OptimizedGroqService:
         """
         # Select model
         model = GROQ_MODEL_FAST if model_task == "fast" else GROQ_MODEL
+        max_tokens = 300 if model_task == "fast" else 900
 
         try:
             # Format messages using the template
@@ -230,7 +231,7 @@ class OptimizedGroqService:
             client = self._get_client(model)
 
             # Make request
-            response = asyncio.run(self._make_request_with_retry(client, messages, model))
+            response = asyncio.run(self._make_request_with_retry(client, messages, model, max_tokens=max_tokens))
 
             # Extract content
             if hasattr(response, 'content'):
@@ -257,6 +258,7 @@ class OptimizedGroqService:
         """
         # Select model
         model = GROQ_MODEL_FAST if model_task == "fast" else GROQ_MODEL
+        max_tokens = 300 if model_task == "fast" else 900
 
         try:
             # Convert dict messages to LangChain message objects if needed
@@ -281,7 +283,7 @@ class OptimizedGroqService:
             client = self._get_client(model)
 
             # Make request
-            response = asyncio.run(self._make_request_with_retry(client, lc_messages, model))
+            response = asyncio.run(self._make_request_with_retry(client, lc_messages, model, max_tokens=max_tokens))
 
             # Extract content
             if hasattr(response, 'content'):
@@ -375,8 +377,8 @@ class OptimizedGroqService:
             total_time = self._metrics.avg_response_time * (self._metrics.successful_requests - 1)
             self._metrics.avg_response_time = (total_time + response_time) / self._metrics.successful_requests
     
-    async def _make_request_with_retry(self, client: ChatGroq, messages: List, model: str, 
-                                     temperature: float = 0.7) -> Any:
+    async def _make_request_with_retry(self, client: ChatGroq, messages: List, model: str,
+                                     temperature: float = 0.7, max_tokens: Optional[int] = None) -> Any:
         """Make request with retry logic, key rotation, and rate limiting."""
         last_exception = None
         keys_tried = set()
@@ -401,12 +403,18 @@ class OptimizedGroqService:
                     
                     # Use the client's async method if available
                     if hasattr(client, 'ainvoke'):
-                        response = await client.ainvoke(messages, temperature=temperature)
+                        kwargs = {"temperature": temperature}
+                        if max_tokens is not None:
+                            kwargs["max_tokens"] = max_tokens
+                        response = await client.ainvoke(messages, **kwargs)
                     else:
                         # Fallback to sync call in thread pool
                         loop = asyncio.get_event_loop()
+                        invoke_kwargs = {"temperature": temperature}
+                        if max_tokens is not None:
+                            invoke_kwargs["max_tokens"] = max_tokens
                         response = await loop.run_in_executor(
-                            None, client.invoke, messages, {"temperature": temperature}
+                            None, client.invoke, messages, invoke_kwargs
                         )
                     
                     response_time = time.time() - start_time
