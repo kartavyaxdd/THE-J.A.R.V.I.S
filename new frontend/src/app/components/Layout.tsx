@@ -13,18 +13,12 @@ import {
   MessageCircle,
   Wallet,
   Zap,
-  Rocket,
   Clipboard,
-  FolderOpen,
-  ExternalLink,
-  MonitorSmartphone,
 } from "lucide-react";
 import React, { useState, useEffect } from "react";
 import { motion, AnimatePresence } from "motion/react";
 import { clsx } from "clsx";
 import { twMerge } from "tailwind-merge";
-import { getDesktopBridge, isDesktopShell } from "@/lib/desktop";
-
 function cn(...inputs: (string | undefined | null | false)[]) {
   return twMerge(clsx(inputs));
 }
@@ -47,7 +41,6 @@ export function Layout() {
     { path: "/chat", icon: MessageCircle, label: "Chat", badge: null },
     { path: "/activity", icon: Activity, label: "Activity", badge: null },
     { path: "/monitoring", icon: Gauge, label: "Monitoring", badge: null },
-    { path: "/command-center", icon: Rocket, label: "Command Center", badge: isDesktopShell() ? "OS" : null },
     { path: "/finance", icon: Wallet, label: "Finance", badge: null },
     { path: "/workflows", icon: Zap, label: "Workflows", badge: null },
   ];
@@ -67,51 +60,24 @@ export function Layout() {
       }
     }
     window.addEventListener("keydown", onKeyDown);
-    const bridge = getDesktopBridge();
-    const dispose = bridge?.onHotkey(() => {
-      setCommandOpen(true);
-    });
     return () => {
       window.removeEventListener("keydown", onKeyDown);
-      dispose?.();
     };
   }, []);
 
   const commandItems = [
     { id: "nav-chat", label: "Go to Chat", hint: "Conversation hub", run: () => navigate("/chat"), icon: MessageCircle },
     { id: "nav-monitoring", label: "Go to Monitoring", hint: "System stats and soul data", run: () => navigate("/monitoring"), icon: Gauge },
-    { id: "nav-command-center", label: "Open Command Center", hint: "Native OS power tools", run: () => navigate("/command-center"), icon: Rocket },
     { id: "nav-workflows", label: "Open Workflows", hint: "Automations and builders", run: () => navigate("/workflows"), icon: Zap },
     { id: "nav-settings", label: "Open Settings", hint: "Configuration surface", run: () => navigate("/settings"), icon: Settings },
     {
-      id: "desktop-downloads",
-      label: "Open Downloads folder",
-      hint: "Native desktop action",
-      run: () => void getDesktopBridge()?.getKnownPaths().then((paths) => getDesktopBridge()?.openPath(paths.downloads)),
-      icon: FolderOpen,
-    },
-    {
-      id: "desktop-copy-backend",
-      label: "Copy backend URL",
-      hint: "Native clipboard action",
-      run: () => void getDesktopBridge()?.getShellStatus().then((status) => getDesktopBridge()?.copyText(status.backendUrl)),
+      id: "copy-page-url",
+      label: "Copy current page URL",
+      hint: "Quick share action",
+      run: () => void navigator.clipboard.writeText(window.location.href),
       icon: Clipboard,
     },
-    {
-      id: "desktop-browser",
-      label: "Open browser",
-      hint: "Launch external URL",
-      run: () => void getDesktopBridge()?.openExternal("https://www.google.com"),
-      icon: ExternalLink,
-    },
-    {
-      id: "desktop-powershell",
-      label: "Launch PowerShell",
-      hint: "Open a terminal in the repo",
-      run: () => void getDesktopBridge()?.launchPreset("powershell"),
-      icon: MonitorSmartphone,
-    },
-  ].filter((item) => isDesktopShell() || !item.id.startsWith("desktop-"));
+  ];
 
   const filteredCommands = commandItems.filter((item) => {
     const q = commandQuery.trim().toLowerCase();

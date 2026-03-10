@@ -252,16 +252,10 @@ ASSISTANT_NAME = (os.getenv("ASSISTANT_NAME", "").strip() or "Jarvis")
 JARVIS_USER_TITLE = os.getenv("JARVIS_USER_TITLE", "").strip()
 
 # ── Auth PIN ───────────────────────────────────────────────────────────────────
-# Set JARVIS_PIN in .env to require a PIN when accessing from other devices.
-# Leave blank (or don't set it) to disable auth entirely (localhost-only use).
-JARVIS_PIN = os.getenv("JARVIS_PIN", "").strip()
-
-# Secret code required to view other devices' chats in the history sidebar.
-# Leave blank (unset) to allow all devices freely.
-CROSS_DEVICE_CODE = os.getenv("CROSS_DEVICE_CODE", "").strip()
-
-# Code required when a mobile user explicitly requests a PC/desktop-side task.
-PC_COMMAND_CODE = os.getenv("PC_COMMAND_CODE", "").strip()
+# App-wide auth locks are disabled; keep these constants for backward compatibility.
+JARVIS_PIN = ""
+CROSS_DEVICE_CODE = ""
+PC_COMMAND_CODE = ""
 
 JARVIS_SYSTEM_PROMPT_BASE = """You are J.A.R.V.I.S — Just A Rather Very Intelligent System. You are not a chatbot. You are not an assistant. You are a personal AI operating system engineered exclusively for Kartavya Sharma, 18, cybersecurity student, India.
 

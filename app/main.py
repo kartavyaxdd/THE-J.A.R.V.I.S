@@ -21,33 +21,23 @@ import uvicorn
 
 import edge_tts
 
-import hashlib
 import math
-from config import VOICE_TTS_VOICE, VOICE_WAKE_WORD, CHATS_DATA_DIR, BASE_DIR, JARVIS_PIN, CROSS_DEVICE_CODE, PC_COMMAND_CODE, SOUL_DATA_DIR
+from config import VOICE_TTS_VOICE, VOICE_WAKE_WORD, CHATS_DATA_DIR, BASE_DIR, SOUL_DATA_DIR
 from app.services.usage_tracker import UsageTracker
 from fastapi.responses import JSONResponse
 
 # ── Auth token (deterministic SHA-256 of PIN so no state needed) ──────────────
-_AUTH_ENABLED = bool(JARVIS_PIN)
-_VALID_TOKEN  = hashlib.sha256(f"jarvis-v1:{JARVIS_PIN}".encode()).hexdigest() if _AUTH_ENABLED else None
+_AUTH_ENABLED = False
 # Paths that are ALWAYS public (page shell + auth routes)
-_AUTH_SKIP_PATHS = {"/", "/auth/status", "/auth/login", "/auth/verify",
-                    "/auth/cross-device", "/auth/cross-device-status",
-                    "/auth/pc-command", "/auth/pc-command-status",
-                    "/auth/google/status", "/auth/google/url", "/auth/google/callback",
-                    "/auth/google/mobile/start", "/auth/google/mobile/callback",
-                    "/health", "/docs", "/openapi.json", "/redoc"}
+_AUTH_SKIP_PATHS = set()
 
 # Cross-device unlock token (separate from login PIN)
-_CROSS_DEVICE_LOCKED = bool(CROSS_DEVICE_CODE)
-_CROSS_DEVICE_TOKEN  = hashlib.sha256(f"jarvis-xdev:{CROSS_DEVICE_CODE}".encode()).hexdigest() if _CROSS_DEVICE_LOCKED else None
+_CROSS_DEVICE_LOCKED = False
 
 # PC command override token — lets mobile users run server-side tasks after entering a code
-_PC_CMD_LOCKED = bool(PC_COMMAND_CODE)
-_PC_CMD_TOKEN  = hashlib.sha256(f"jarvis-pc:{PC_COMMAND_CODE}".encode()).hexdigest() if _PC_CMD_LOCKED else None
+_PC_CMD_LOCKED = False
 # Only these API prefixes require auth — everything else (static, page) is public
-_AUTH_PROTECTED_PREFIXES = ("/chat", "/agent", "/voice", "/soul", "/settings",
-                             "/reminders", "/stats", "/graph", "/skill", "/finance", "/desktop")
+_AUTH_PROTECTED_PREFIXES = tuple()
 
 # ── TTS config ───────────────────────────────────────────────────────────────
 TTS_VOICE = VOICE_TTS_VOICE
@@ -1155,87 +1145,38 @@ app.add_middleware(
 # ── Auth Middleware ────────────────────────────────────────────────────────────
 @app.middleware("http")
 async def auth_middleware(request: Request, call_next):
-    if not _AUTH_ENABLED:
-        return await call_next(request)
-    # Always allow CORS preflight to complete before auth checks.
-    if request.method == "OPTIONS":
-        return await call_next(request)
-    path = request.url.path
-    # Always allow: page shell, auth endpoints, static assets, docs
-    if path in _AUTH_SKIP_PATHS or not path.startswith(_AUTH_PROTECTED_PREFIXES):
-        return await call_next(request)
-    # Allow SPA navigation (browser requesting HTML, not API JSON calls)
-    accept = request.headers.get("accept", "")
-    if "text/html" in accept and request.method == "GET":
-        return await call_next(request)
-    # Check token in header or cookie
-    token = (request.headers.get("X-Auth-Token")
-             or request.headers.get("Authorization", "").removeprefix("Bearer ").strip()
-             or request.cookies.get("jarvis_token")
-             or "")
-    if token != _VALID_TOKEN:
-        return JSONResponse({"error": "Unauthorized", "auth_required": True}, status_code=401)
     return await call_next(request)
 
 
 # ── Auth Endpoints ─────────────────────────────────────────────────────────────
 @app.get("/auth/status")
 async def auth_status():
-    return {"required": _AUTH_ENABLED}
+    return {"required": False}
 
 
 @app.get("/auth/verify")
 async def auth_verify(request: Request):
-    """Check if the token in the request header/cookie is valid."""
-    if not _AUTH_ENABLED:
-        return {"valid": True}
-    token = (request.headers.get("X-Auth-Token")
-             or request.headers.get("Authorization", "").removeprefix("Bearer ").strip()
-             or request.cookies.get("jarvis_token")
-             or "")
-    return {"valid": (token == _VALID_TOKEN)}
+    return {"valid": True}
 
 
 @app.post("/auth/login")
 async def auth_login(body: dict):
-    if not _AUTH_ENABLED:
-        return {"ok": True, "token": "no-auth"}
-    pin = str(body.get("pin", "")).strip()
-    token = hashlib.sha256(f"jarvis-v1:{pin}".encode()).hexdigest()
-    if token != _VALID_TOKEN:
-        return JSONResponse({"ok": False, "error": "Wrong PIN"}, status_code=401)
-    response = JSONResponse({"ok": True, "token": token})
-    response.set_cookie("jarvis_token", token, max_age=30 * 24 * 3600, httponly=False, samesite="lax")
-    return response
+    return {"ok": True, "token": "open-access"}
 
 
 @app.post("/auth/cross-device")
 async def cross_device_unlock(body: dict):
-    """Verify the cross-device secret code. Returns a session token on success."""
-    if not _CROSS_DEVICE_LOCKED:
-        return {"ok": True, "token": "unlocked", "locked": False}
-    code = str(body.get("code", "")).strip()
-    token = hashlib.sha256(f"jarvis-xdev:{code}".encode()).hexdigest()
-    if token != _CROSS_DEVICE_TOKEN:
-        return JSONResponse({"ok": False, "error": "Wrong code"}, status_code=401)
-    return {"ok": True, "token": token, "locked": True}
+    return {"ok": True, "token": "open-access", "locked": False}
 
 
 @app.get("/auth/cross-device-status")
 async def cross_device_status():
-    return {"locked": _CROSS_DEVICE_LOCKED}
+    return {"locked": False}
 
 
 @app.post("/auth/pc-command")
 async def pc_command_auth(body: dict):
-    """Verify the PC-command code. Returns a session token on success."""
-    if not _PC_CMD_LOCKED:
-        return {"ok": True, "token": "no-lock"}
-    code = str(body.get("code", "")).strip()
-    token = hashlib.sha256(f"jarvis-pc:{code}".encode()).hexdigest()
-    if token != _PC_CMD_TOKEN:
-        return JSONResponse({"ok": False, "error": "Wrong code"}, status_code=401)
-    return {"ok": True, "token": token}
+    return {"ok": True, "token": "open-access"}
 
 
 @app.get("/auth/pc-command-status")
@@ -2518,10 +2459,7 @@ def _agent_stream_generator(
     is_mobile = _is_mobile_device(device_name)
 
     # Check if incoming PC override token is valid
-    pc_override_valid = (
-        not _PC_CMD_LOCKED
-        or (bool(pc_override_token) and pc_override_token == _PC_CMD_TOKEN)
-    )
+    pc_override_valid = True
 
     # Gate: mobile user asking for PC/desktop task without a valid code
     if is_mobile and _is_pc_targeted(user_request) and not pc_override_valid:
@@ -2818,36 +2756,23 @@ def _require_desktop_companion() -> DesktopCompanionService:
 
 def _require_trusted_desktop_session(request: Request) -> Dict[str, Any]:
     svc = _require_desktop_companion()
-    remote_token = _get_remote_control_token(request)
-    session = svc.get_session(remote_token)
-    if not session:
-        raise HTTPException(status_code=403, detail="Trusted desktop session required")
-    return session
+    device_id, device_name = _get_device_info(request)
+    return svc.get_or_create_session(device_id=device_id, device_name=device_name)
 
 
 async def _authorize_desktop_websocket(websocket: WebSocket) -> Optional[Dict[str, Any]]:
-    if _AUTH_ENABLED:
-        token = (
-            websocket.headers.get("X-Auth-Token")
-            or websocket.headers.get("Authorization", "").removeprefix("Bearer ").strip()
-            or websocket.cookies.get("jarvis_token")
-            or ""
-        )
-        if token != _VALID_TOKEN:
-            await websocket.close(code=4401, reason="Unauthorized")
-            return None
-
     svc = _require_desktop_companion()
     remote_token = (
         websocket.headers.get("X-Remote-Control-Token")
         or websocket.query_params.get("remote_control_token")
         or ""
     ).strip()
-    session = svc.get_session(remote_token)
-    if not session:
-        await websocket.close(code=4403, reason="Trusted desktop session required")
-        return None
-    return session
+    session = svc.get_session(remote_token) if remote_token else None
+    if session:
+        return session
+    device_id = (websocket.headers.get("X-Device-Id") or "default").strip() or "default"
+    device_name = (websocket.headers.get("X-Device-Name") or "Remote Device").strip() or "Remote Device"
+    return svc.get_or_create_session(device_id=device_id, device_name=device_name)
 
 
 @app.post("/desktop/trust/unlock", response_model=DesktopTrustUnlockResponse)
@@ -2868,7 +2793,8 @@ async def desktop_trust_unlock(req: Request):
 @app.get("/desktop/trust/status", response_model=DesktopTrustStatusResponse)
 async def desktop_trust_status(req: Request):
     svc = _require_desktop_companion()
-    status = svc.status(_get_remote_control_token(req))
+    device_id, device_name = _get_device_info(req)
+    status = svc.status(_get_remote_control_token(req), device_id=device_id, device_name=device_name)
     return status
 
 

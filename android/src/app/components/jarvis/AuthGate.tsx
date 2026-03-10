@@ -1,20 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Shield, KeyRound, Server, RefreshCcw, Save } from "lucide-react";
+import { Server, RefreshCcw, Save } from "lucide-react";
 import {
-  clearAuthToken,
   getApiBaseUrl,
-  getAuthToken,
-  jarvisApi,
-  normalizeError,
   setApiBaseUrl,
-  setAuthToken,
 } from "../../lib/jarvis";
 
 export function AuthGate({ children }: { children: React.ReactNode }) {
   const [loading, setLoading] = useState(true);
-  const [required, setRequired] = useState<boolean | null>(null);
-  const [authenticated, setAuthenticated] = useState(false);
-  const [pin, setPin] = useState("");
+  const [authenticated, setAuthenticated] = useState(true);
   const [baseUrl, setBaseUrl] = useState(getApiBaseUrl());
   const [error, setError] = useState("");
   const probeStateRef = useRef("");
@@ -22,8 +15,7 @@ export function AuthGate({ children }: { children: React.ReactNode }) {
 
   const checkAuth = useCallback(async (reason: "bootstrap" | "config" | "manual" = "manual") => {
     const configuredBaseUrl = getApiBaseUrl();
-    const currentToken = getAuthToken();
-    const nextProbeState = `${configuredBaseUrl}|${currentToken}`;
+    const nextProbeState = configuredBaseUrl;
 
     if (reason === "config" && probeStateRef.current === nextProbeState) {
       return;
@@ -41,27 +33,14 @@ export function AuthGate({ children }: { children: React.ReactNode }) {
         setLoading(true);
         setError("");
         if (!configuredBaseUrl) {
-          setRequired(true);
           setAuthenticated(false);
-          setError("Backend URL not configured. Save your Jarvis server URL on this phone before unlocking.");
+          setError("Backend URL not configured. Save your Jarvis server URL on this phone before continuing.");
           return;
         }
-        const status = await jarvisApi.authStatus();
-        setRequired(status.required);
-        if (!status.required) {
-          setAuthenticated(true);
-          return;
-        }
-        const verify = await jarvisApi.authVerify();
-        setAuthenticated(Boolean(verify.valid));
-        if (!verify.valid) {
-          clearAuthToken();
-          probeStateRef.current = `${configuredBaseUrl}|`;
-        }
+        setAuthenticated(true);
       } catch (authError) {
-        setError(normalizeError(authError));
+        setError(String(authError || "Could not validate backend configuration."));
         setAuthenticated(false);
-        setRequired(true);
       } finally {
         setLoading(false);
         inFlightRef.current = null;
@@ -90,7 +69,7 @@ export function AuthGate({ children }: { children: React.ReactNode }) {
     void guardedCheck();
     const handleConfigChange = (event: Event) => {
       const detail = event instanceof CustomEvent ? (event.detail as Record<string, unknown> | undefined) : undefined;
-      if (detail && !("apiBaseUrl" in detail) && !("authToken" in detail)) {
+      if (detail && !("apiBaseUrl" in detail)) {
         return;
       }
       void checkAuth("config");
@@ -101,25 +80,6 @@ export function AuthGate({ children }: { children: React.ReactNode }) {
       window.removeEventListener("jarvis:config-changed", handleConfigChange);
     };
   }, [checkAuth]);
-
-  async function handleLogin() {
-    try {
-      setError("");
-      setLoading(true);
-      const response = await jarvisApi.authLogin(pin);
-      if (!response.ok || !response.token) {
-        throw new Error(response.error || "Login failed");
-      }
-      setAuthToken(response.token);
-      setAuthenticated(true);
-      setPin("");
-    } catch (loginError) {
-      setError(normalizeError(loginError));
-      setAuthenticated(false);
-    } finally {
-      setLoading(false);
-    }
-  }
 
   function handleSaveBaseUrl() {
     setApiBaseUrl(baseUrl);
@@ -140,46 +100,17 @@ export function AuthGate({ children }: { children: React.ReactNode }) {
     );
   }
 
-  if (required === false || authenticated) {
+  if (authenticated) {
     return <>{children}</>;
   }
 
   return (
     <div className="h-screen w-screen bg-[#0a0a0f] px-6 py-12 flex items-center justify-center">
       <div className="w-full max-w-sm rounded-[28px] border border-[rgba(255,255,255,0.06)] bg-[rgba(18,18,26,0.9)] p-6 shadow-[0_0_60px_rgba(0,0,0,0.35)]">
-        <div className="w-12 h-12 rounded-2xl bg-gradient-to-br from-[#00d4ff] to-[#0088ff] flex items-center justify-center mb-4">
-          <Shield className="w-5 h-5 text-[#0a0a0f]" />
-        </div>
-        <h1 className="text-white text-lg" style={{ fontWeight: 600 }}>Unlock J.A.R.V.I.S.</h1>
+        <h1 className="text-white text-lg" style={{ fontWeight: 600 }}>Connect J.A.R.V.I.S.</h1>
         <p className="text-[12px] text-[#6b6b80] mt-2 leading-relaxed">
-          This backend requires your Jarvis PIN. Once verified, the app will attach the auth token to all protected calls.
+          Enter your Jarvis server URL and the app will connect directly without any PIN or app lock.
         </p>
-
-        <div className="mt-5 space-y-3">
-          <div className="rounded-2xl border border-[rgba(255,255,255,0.05)] bg-[rgba(255,255,255,0.02)] px-3 py-3 flex items-center gap-3">
-            <KeyRound className="w-4 h-4 text-[#6b6b80]" />
-            <input
-              type="password"
-              value={pin}
-              onChange={(event) => setPin(event.target.value)}
-              onKeyDown={(event) => {
-                if (event.key === "Enter") {
-                  void handleLogin();
-                }
-              }}
-              placeholder="Enter Jarvis PIN"
-              className="bg-transparent text-sm text-[#e2e2ea] placeholder-[#4a4a5e] outline-none flex-1"
-            />
-          </div>
-
-          <button
-            onClick={() => void handleLogin()}
-            disabled={!pin.trim()}
-            className="w-full rounded-2xl border border-[rgba(0,212,255,0.22)] bg-[rgba(0,212,255,0.12)] px-4 py-3 text-[#00d4ff] disabled:opacity-40"
-          >
-            Unlock
-          </button>
-        </div>
 
         <div className="mt-5 rounded-2xl border border-[rgba(255,255,255,0.05)] bg-[rgba(255,255,255,0.02)] px-3 py-3 space-y-3">
           <div className="flex items-center gap-2 text-[11px] text-[#6b6b80]">

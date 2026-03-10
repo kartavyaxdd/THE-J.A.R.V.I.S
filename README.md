@@ -6,7 +6,6 @@ Just A Rather Very Intelligent System: a local-first AI assistant with a FastAPI
 
 - `app/`: main FastAPI backend, services, tools, models, and API routes.
 - `new frontend/`: current React SPA that the backend serves from `/` after build.
-- `desktop/`: native Electron desktop shell that embeds the React frontend and manages a local FastAPI backend service.
 - `android/`: canonical Android client built with Capacitor plus a generated native Android shell.
 - `database/`: local persistence.
 - `tests/`: backend and browser-agent tests.
@@ -54,7 +53,6 @@ Archived or prototype material has been moved out of the hot path:
 - Full local launcher: `./start.ps1`
 - Web frontend development: `cd "new frontend"` then `npm install` and `npm run dev`
 - Android client: `cd android`, then use `npm run build`, `npm run cap:sync`, or `npm run android:debug`
-- Desktop shell: `cd desktop`, then `npm install` and `npm run dev` for development or `npm run start` for a packaged local-shell style run
 
 ## Utility Files
 
@@ -72,7 +70,6 @@ Archived or prototype material has been moved out of the hot path:
 ## Notes
 
 - The backend currently serves `new frontend/dist` when present and falls back to the older `frontend/` shell if that build is missing.
-- `desktop/` runs the backend as a managed local service on `127.0.0.1:18400` and exposes tray, hotkey, clipboard, notifications, and file bridge features to the desktop frontend.
 - `android/` is now the single active Android product surface for Jarvis.
 
 MIT License

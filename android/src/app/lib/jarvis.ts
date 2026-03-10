@@ -3,7 +3,6 @@ import { Capacitor, CapacitorHttp } from "@capacitor/core";
 const API_BASE_URL_KEY = "jarvis.api.baseUrl";
 const DEVICE_ID_KEY = "jarvis.deviceId";
 const REMOTE_CONTROL_TOKEN_KEY = "jarvis.remoteControlToken";
-const AUTH_TOKEN_KEY = "jarvis.auth.token";
 const DEFAULT_API_BASE_URL = ((import.meta.env.VITE_JARVIS_API_BASE_URL as string | undefined) || "")
   .trim()
   .replace(/\/+$/, "");
@@ -78,30 +77,15 @@ export function getRemoteControlToken() {
 }
 
 export function getAuthToken() {
-  if (typeof window === "undefined") {
-    return "";
-  }
-  return window.localStorage.getItem(AUTH_TOKEN_KEY) || "";
+  return "";
 }
 
 export function setAuthToken(token: string) {
-  if (typeof window === "undefined") {
-    return;
-  }
-  const current = window.localStorage.getItem(AUTH_TOKEN_KEY) || "";
-  if (current === token) {
-    return;
-  }
-  if (token) {
-    window.localStorage.setItem(AUTH_TOKEN_KEY, token);
-  } else {
-    window.localStorage.removeItem(AUTH_TOKEN_KEY);
-  }
-  window.dispatchEvent(new CustomEvent("jarvis:config-changed", { detail: { authToken: token } }));
+  return;
 }
 
 export function clearAuthToken() {
-  setAuthToken("");
+  return;
 }
 
 export function setRemoteControlToken(token: string) {
@@ -133,11 +117,6 @@ function buildHeaders(headers?: HeadersInit, includeJson = true) {
   const remoteToken = getRemoteControlToken();
   if (remoteToken) {
     next.set("X-Remote-Control-Token", remoteToken);
-  }
-
-  const authToken = getAuthToken();
-  if (authToken) {
-    next.set("X-Auth-Token", authToken);
   }
 
   if (includeJson && !next.has("Content-Type")) {
@@ -215,9 +194,6 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   }
 
   if (!response.ok) {
-    if (response.status === 401) {
-      clearAuthToken();
-    }
     let detail = `${response.status} ${response.statusText}`;
     try {
       const payload = await parseResponse<any>(response);

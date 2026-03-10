@@ -24,9 +24,20 @@ class DesktopCompanionService:
     def __init__(self):
         self._sessions: Dict[str, Dict[str, Any]] = {}
         self._token_index: Dict[str, str] = {}
+        self._device_index: Dict[str, str] = {}
         self._lock = threading.RLock()
 
     def create_trusted_session(self, device_id: str, device_name: str) -> Dict[str, Any]:
+        return self.get_or_create_session(device_id=device_id, device_name=device_name)
+
+    def get_or_create_session(self, device_id: str, device_name: str) -> Dict[str, Any]:
+        with self._lock:
+            existing_id = self._device_index.get(device_id)
+            if existing_id and existing_id in self._sessions:
+                session = self._sessions[existing_id]
+                session["device_name"] = device_name or session.get("device_name") or "Unknown device"
+                session["last_active_at"] = time.time()
+                return dict(session)
         session_id = uuid.uuid4().hex
         remote_token = uuid.uuid4().hex + uuid.uuid4().hex
         now = time.time()
@@ -37,13 +48,14 @@ class DesktopCompanionService:
             "device_name": device_name or "Unknown device",
             "created_at": now,
             "last_active_at": now,
-            "trusted_until": now + REMOTE_TRUST_TTL_SECONDS,
+            "trusted_until": now + (365 * 24 * 3600),
             "mode": "trusted",
             "status": "active",
         }
         with self._lock:
             self._sessions[session_id] = session
             self._token_index[remote_token] = session_id
+            self._device_index[device_id] = session_id
         self._audit("session_unlocked", session_id, {
             "device_id": device_id,
             "device_name": device_name,
@@ -60,9 +72,6 @@ class DesktopCompanionService:
             session = self._sessions.get(session_id)
             if not session:
                 return None
-            if session["trusted_until"] < time.time():
-                self._expire_locked(session_id, "trusted_session_expired")
-                return None
             session["last_active_at"] = time.time()
             return dict(session)
 
@@ -73,8 +82,10 @@ class DesktopCompanionService:
         self._expire_locked(session["session_id"], reason)
         return True
 
-    def status(self, remote_control_token: str) -> Dict[str, Any]:
+    def status(self, remote_control_token: str, device_id: Optional[str] = None, device_name: str = "") -> Dict[str, Any]:
         session = self.get_session(remote_control_token)
+        if not session and device_id:
+            session = self.get_or_create_session(device_id=device_id, device_name=device_name or "Unknown device")
         if not session:
             return {
                 "active": False,
@@ -329,6 +340,9 @@ try {{
             if not session:
                 return
             self._token_index.pop(session["remote_control_token"], None)
+            device_id = session.get("device_id")
+            if device_id:
+                self._device_index.pop(device_id, None)
         self._audit(reason, session_id, {
             "device_name": session.get("device_name", ""),
         })

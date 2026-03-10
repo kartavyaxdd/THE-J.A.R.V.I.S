@@ -1,15 +1,8 @@
-import { getDesktopBackendUrl } from "./desktop";
-
 function getBaseUrl(): string {
-  const desktopBase = getDesktopBackendUrl();
-  if (desktopBase) {
-    return desktopBase.replace(/\/+$/, "");
-  }
   return "";
 }
 
 function authHeaders(): Record<string, string> {
-  const token = localStorage.getItem("jarvis_token");
   const deviceId = localStorage.getItem("jarvis_device_id") ?? crypto.randomUUID();
   if (!localStorage.getItem("jarvis_device_id")) {
     localStorage.setItem("jarvis_device_id", deviceId);
@@ -18,10 +11,6 @@ function authHeaders(): Record<string, string> {
     "Content-Type": "application/json",
     "X-Device-Id": deviceId,
   };
-  if (token) {
-    h["X-Auth-Token"] = token;
-    h["Authorization"] = `Bearer ${token}`;
-  }
   return h;
 }
 

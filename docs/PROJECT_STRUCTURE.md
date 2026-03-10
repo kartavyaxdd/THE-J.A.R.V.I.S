@@ -8,9 +8,6 @@
 - `new frontend/`
   Current React SPA. The backend and launcher both point here as the primary web frontend.
 
-- `desktop/`
-  Native Electron shell for Tier 6.1. This wraps `new frontend/`, launches a local FastAPI child process, and adds tray/hotkey/native desktop bridges.
-
 - `android/`
   Canonical Android client. This contains the Capacitor app plus the generated native Android shell used for Tier 6 call work.
 

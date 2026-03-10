@@ -1,7 +1,5 @@
 param(
-    [switch]$Web,
-    [switch]$Desktop,
-    [switch]$DesktopDev
+    [switch]$Web
 )
 
 # ============================================================================
@@ -9,8 +7,6 @@ param(
 #  Activates venv, starts FastAPI backend (serves built-in frontend at /)
 #  Usage: .\start.ps1
 #         .\start.ps1 -Web
-#         .\start.ps1 -Desktop
-#         .\start.ps1 -DesktopDev
 #
 #  OPTIONAL - Remote access (free, HTTPS, access from phone/TV/anywhere):
 #    1. Create free account at https://cloudflare.com → Zero Trust → Tunnels
@@ -18,8 +14,6 @@ param(
 #    3. Add to .env:  CLOUDFLARE_TUNNEL_TOKEN=<your token from Cloudflare dashboard>
 #    4. Place cloudflared.exe in runtime/bin (or add it to PATH)
 #
-#  OPTIONAL - PIN protection (required when exposing to internet):
-#    Add to .env:  JARVIS_PIN=1234
 # ============================================================================
 
 $ErrorActionPreference = "Stop"
@@ -52,77 +46,14 @@ function Ensure-NpmDependencies {
     }
 }
 
-if ((-Not $Web) -or $Desktop -or $DesktopDev) {
-    Write-Host ""
-    Write-Host "  +--------------------------------------------+" -ForegroundColor Cyan
-    Write-Host "  |        J.A.R.V.I.S DESKTOP LAUNCHER        |" -ForegroundColor Cyan
-    Write-Host "  +--------------------------------------------+" -ForegroundColor Cyan
-    Write-Host ""
-
-    $npmExe = Get-Command npm -ErrorAction SilentlyContinue
-    if (-Not $npmExe) {
-        Write-Host "  [!] npm not found in PATH." -ForegroundColor Red
-        Write-Host "      Install Node.js before launching desktop mode." -ForegroundColor Yellow
-        Read-Host "  Press Enter to exit"
-        exit 1
-    }
-
-    $desktopDir = Join-Path $root "desktop"
-    $frontendDir = Join-Path $root "new frontend"
-    $pythonExe = Join-Path $root ".venv\\Scripts\\python.exe"
-
-    if (-Not (Test-Path $desktopDir)) {
-        Write-Host "  [!] Desktop shell not found at $desktopDir" -ForegroundColor Red
-        Read-Host "  Press Enter to exit"
-        exit 1
-    }
-    if (-Not (Test-Path $frontendDir)) {
-        Write-Host "  [!] Frontend not found at $frontendDir" -ForegroundColor Red
-        Read-Host "  Press Enter to exit"
-        exit 1
-    }
-    if (-Not (Test-Path $pythonExe)) {
-        Write-Host "  [!] Python executable not found in .venv" -ForegroundColor Red
-        Write-Host "      Desktop mode expects the backend dependencies in .venv." -ForegroundColor Yellow
-        Read-Host "  Press Enter to exit"
-        exit 1
-    }
-
-    Write-Host "  [1/3] Checking desktop dependencies..." -ForegroundColor Yellow
-    Ensure-NpmDependencies -Directory $frontendDir
-    Ensure-NpmDependencies -Directory $desktopDir
-
-    Write-Host "  [2/3] Checking Python environment..." -ForegroundColor Yellow
-    Write-Host "        Using: $pythonExe" -ForegroundColor Green
-
-    Write-Host "  [3/3] Launching desktop shell..." -ForegroundColor Yellow
-    Push-Location $desktopDir
-    try {
-        if ($DesktopDev) {
-            Write-Host "        Mode: development (Vite + Electron)" -ForegroundColor DarkGray
-            & npm run dev
-        } else {
-            Write-Host "        Mode: local desktop shell" -ForegroundColor DarkGray
-            & npm run start
-        }
-    }
-    finally {
-        Pop-Location
-    }
-
-    exit $LASTEXITCODE
-}
-
 # ── Load .env for tunnel tokens ────────────────────────────────────────────
 $envFile = Join-Path $root ".env"
 $tunnelToken  = $null
 $ngrokToken   = $null
-$jarvisPin    = $null
 if (Test-Path $envFile) {
     Get-Content $envFile | ForEach-Object {
         if ($_ -match '^\s*CLOUDFLARE_TUNNEL_TOKEN\s*=\s*(.+)') { $tunnelToken = $Matches[1].Trim() }
         if ($_ -match '^\s*NGROK_AUTH_TOKEN\s*=\s*(.+)')        { $ngrokToken  = $Matches[1].Trim() }
-        if ($_ -match '^\s*JARVIS_PIN\s*=\s*(.+)')              { $jarvisPin   = $Matches[1].Trim() }
     }
 }
 

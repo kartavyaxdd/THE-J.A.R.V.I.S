@@ -110,29 +110,23 @@ declare global {
 }
 
 export function isDesktopShell(): boolean {
-  return Boolean(window.jarvisDesktop?.isDesktop);
+  return false;
 }
 
 export function getDesktopBridge(): DesktopBridge | null {
-  return window.jarvisDesktop || null;
+  return null;
 }
 
 export function getDesktopBackendUrl(): string {
-  return window.jarvisDesktop?.getBackendUrl?.() || "";
+  return "";
 }
 
 export async function copyText(value: string): Promise<boolean> {
-  if (window.jarvisDesktop?.copyText) {
-    return window.jarvisDesktop.copyText(value);
-  }
   await navigator.clipboard.writeText(value);
   return true;
 }
 
 export async function desktopNotify(title: string, body: string): Promise<boolean> {
-  if (window.jarvisDesktop?.notify) {
-    return window.jarvisDesktop.notify({ title, body });
-  }
   if (typeof Notification !== "undefined") {
     if (Notification.permission === "granted") {
       new Notification(title, { body });

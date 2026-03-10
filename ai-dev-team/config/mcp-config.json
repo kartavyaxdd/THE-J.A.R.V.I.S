@@ -1,0 +1,10 @@
+{
+  "mcpServers": {
+    "codex-backend": {
+      "url": "http://localhost:4001"
+    },
+    "codex-tests": {
+      "url": "http://localhost:4002"
+    }
+  }
+}
