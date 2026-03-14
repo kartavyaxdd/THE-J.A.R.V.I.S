@@ -35,6 +35,42 @@ def _split_csv_env(name: str, default: str) -> list:
     return [part.strip() for part in value.split(",") if part.strip()]
 
 
+def _env_bool(name: str, default: bool = False) -> bool:
+    value = os.getenv(name)
+    if value is None:
+        return default
+    return value.strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _load_numbered_keys(primary_names: list[str], numbered_prefixes: list[str]) -> list[str]:
+    keys = []
+    seen = set()
+
+    for name in primary_names:
+        value = os.getenv(name, "").strip()
+        if value and value not in seen:
+            keys.append(value)
+            seen.add(value)
+            break
+
+    index = 2
+    while True:
+        found_any = False
+        for prefix in numbered_prefixes:
+            value = os.getenv(f"{prefix}_{index}", "").strip()
+            if value:
+                found_any = True
+                if value not in seen:
+                    keys.append(value)
+                    seen.add(value)
+                break
+        if not found_any:
+            break
+        index += 1
+
+    return keys
+
+
 # -----------------------------------------------------------------------------
 # BASE PATH
 # -----------------------------------------------------------------------------
@@ -90,21 +126,7 @@ def _load_groq_api_keys() -> list:
     a number has no value. There is no upper limit on how many keys you can set.
     Returns a list of non-empty key strings (may be empty if GROQ_API_KEY is not set).
     """
-    keys = []
-    # First key: GROQ_API_KEY (required in practice; validated when building services).
-    first = os.getenv("GROQ_API_KEY", "").strip()
-    if first:
-        keys.append(first)
-    # Additional keys: GROQ_API_KEY_2, GROQ_API_KEY_3, GROQ_API_KEY_4, ...
-    i = 2
-    while True:
-        k = os.getenv(f"GROQ_API_KEY_{i}", "").strip()
-        if not k:
-            # No key for this number; stop (no more keys).
-            break
-        keys.append(k)
-        i += 1
-    return keys
+    return _load_numbered_keys(["GROQ_API_KEY"], ["GROQ_API_KEY"])
 
 
 GROQ_API_KEYS = _load_groq_api_keys()
@@ -118,6 +140,25 @@ GROQ_MODEL_FAST = os.getenv("GROQ_MODEL_FAST", "llama-3.1-8b-instant")  # intent
 GROQ_MODEL_MAIN = os.getenv("GROQ_MODEL_MAIN", GROQ_MODEL)  # defaults to GROQ_MODEL if not set
 # Vision: Groq uses Llama 4 Scout (free tier). Set GROQ_MODEL_VISION to use a different vision model.
 GROQ_MODEL_VISION = os.getenv("GROQ_MODEL_VISION", "meta-llama/llama-4-scout-17b-16e-instruct")
+
+# ============================================================================
+# GEMINI API CONFIGURATION
+# ============================================================================
+# Gemini is limited to chatbot-safe flows for now. Like Groq, you can provide
+# one or more keys and the service rotates across them on retry.
+
+def _load_gemini_api_keys() -> list:
+    return _load_numbered_keys(
+        ["GEMINI_API_KEY", "GOOGLE_API_KEY"],
+        ["GEMINI_API_KEY", "GOOGLE_API_KEY"],
+    )
+
+
+GEMINI_API_KEYS = _load_gemini_api_keys()
+GEMINI_API_KEY = GEMINI_API_KEYS[0] if GEMINI_API_KEYS else ""
+GEMINI_MODEL_MAIN = os.getenv("GEMINI_MODEL_MAIN", "gemini-2.5-flash")
+GEMINI_MODEL_FAST = os.getenv("GEMINI_MODEL_FAST", "gemini-2.5-flash-lite")
+GEMINI_CHAT_ENABLED = _env_bool("GEMINI_CHAT_ENABLED", default=True)
 
 # ============================================================================
 # NVIDIA NIM CONFIGURATION
@@ -196,6 +237,17 @@ NOTIFY_NTFY_TOPIC = os.getenv("NOTIFY_NTFY_TOPIC", "")
 NOTIFY_WEBHOOK_URL = os.getenv("NOTIFY_WEBHOOK_URL", "")
 TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "")
 TELEGRAM_CHAT_ID = os.getenv("TELEGRAM_CHAT_ID", "")
+
+# ============================================================================
+# PHONE CALL / TWILIO CONFIGURATION
+# ============================================================================
+
+PUBLIC_BASE_URL = os.getenv("PUBLIC_BASE_URL", "").strip().rstrip("/")
+TWILIO_ACCOUNT_SID = os.getenv("TWILIO_ACCOUNT_SID", "").strip()
+TWILIO_AUTH_TOKEN = os.getenv("TWILIO_AUTH_TOKEN", "").strip()
+TWILIO_PHONE_NUMBER = os.getenv("TWILIO_PHONE_NUMBER", "").strip()
+TWILIO_LOOKUP_ENABLED = os.getenv("TWILIO_LOOKUP_ENABLED", "true").strip().lower() in {"1", "true", "yes", "on"}
+TWILIO_CALLER_ALLOWLIST = [value.strip() for value in os.getenv("TWILIO_CALLER_ALLOWLIST", "").split(",") if value.strip()]
 
 # ============================================================================
 # GOOGLE OAUTH CONFIGURATION (Gmail + Calendar)

@@ -262,6 +262,7 @@ function WorkflowBuilderInner({ workflowId }: WorkflowBuilderProps) {
   const [isEditingName, setIsEditingName] = useState(false);
   const [logs, setLogs] = useState<LogEntry[]>([]);
   const [isExecuting, setIsExecuting] = useState(false);
+  const [activeExecutionId, setActiveExecutionId] = useState<string | null>(null);
   const [terminalExpanded, setTerminalExpanded] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
   const [categoryFilter, setCategoryFilter] = useState("All");
@@ -300,16 +301,17 @@ function WorkflowBuilderInner({ workflowId }: WorkflowBuilderProps) {
       }));
 
       const newEdges: Edge[] = [];
-      workflow.steps.forEach((step, index) => {
-        if (index < workflow.steps.length - 1) {
+      workflow.steps.forEach((step) => {
+        (step.next_steps || []).forEach((nextStepId) => {
           newEdges.push({
-            id: `e-${step.id}-${workflow.steps[index + 1].id}`,
+            id: `e-${step.id}-${nextStepId}`,
             source: step.id,
-            target: workflow.steps[index + 1].id,
+            target: nextStepId,
             type: "glow",
             animated: false,
+            markerEnd: { type: MarkerType.ArrowClosed, color: "#00D4FF" },
           });
-        }
+        });
       });
 
       setNodes(newNodes);
@@ -414,57 +416,77 @@ function WorkflowBuilderInner({ workflowId }: WorkflowBuilderProps) {
     }
 
     setIsExecuting(true);
-    addLog("SYS", "Starting workflow execution...");
+    addLog("SYS", "Starting backend workflow execution...");
 
-    const sortedNodes = [...nodes].sort((a, b) => a.position.y - b.position.y || a.position.x - b.position.x);
-
-    for (let i = 0; i < sortedNodes.length; i++) {
-      const node = sortedNodes[i];
-      
-      setNodes((nds) =>
-        nds.map((n) => {
-          if (n.id === node.id) {
-            return { ...n, data: { ...n.data, status: "running" } };
-          }
-          return n;
-        })
-      );
-
-      setEdges((eds) =>
-        eds.map((e) => {
-          if (e.source === node.id) {
-            return { ...e, data: { ...e.data, active: true } };
-          }
-          return e;
-        })
-      );
-
-      addLog("INF", `Executing: ${node.data.label}`);
-
-      await new Promise((resolve) => setTimeout(resolve, 1200));
-
-      const success = Math.random() > 0.1;
-
-      setNodes((nds) =>
-        nds.map((n) => {
-          if (n.id === node.id) {
-            return { ...n, data: { ...n.data, status: success ? "success" : "error" } };
-          }
-          return n;
-        })
-      );
-
-      if (!success) {
-        addLog("ERR", `Step ${node.data.label} failed.`);
-        break;
-      }
-
-      addLog("OK", `Step ${node.data.label} completed.`);
+    const targetWorkflowId = await saveWorkflow();
+    if (!targetWorkflowId) {
+      setIsExecuting(false);
+      return;
     }
 
-    setEdges((eds) => eds.map((e) => ({ ...e, data: { ...e.data, active: false } })));
-    setIsExecuting(false);
-    addLog("SYS", "Execution finished.");
+    try {
+      const executeResult = await api.workflows.execute(targetWorkflowId, { test_mode: true });
+      if (!executeResult.execution_id) {
+        addLog("ERR", "Workflow execution did not return an execution id.");
+        setIsExecuting(false);
+        return;
+      }
+
+      setActiveExecutionId(executeResult.execution_id);
+      addLog("INF", `Execution started: ${executeResult.execution_id}`);
+
+      let done = false;
+      while (!done) {
+        await new Promise((resolve) => setTimeout(resolve, 1000));
+        const statusResult = await api.workflows.getExecutionStatus(executeResult.execution_id);
+        const execution = statusResult.execution;
+        const status = statusResult.status || execution?.status || "unknown";
+
+        const stepResults = execution?.step_results || {};
+        setNodes((currentNodes) =>
+          currentNodes.map((node) => {
+            const step = stepResults[node.id] || {};
+            let nextStatus = "idle";
+            if (step.status === "completed") nextStatus = "success";
+            else if (step.status === "failed") nextStatus = "error";
+            else if (step.status === "running") nextStatus = "running";
+            return { ...node, data: { ...node.data, status: nextStatus } };
+          })
+        );
+
+        if (status === "running") {
+          continue;
+        }
+
+        if (status === "completed") {
+          addLog("OK", "Execution completed successfully.");
+        } else if (status === "failed" || status === "cancelled" || status === "timeout") {
+          addLog("ERR", `Execution ${status}: ${execution?.error_message || "no error details"}`);
+        } else {
+          addLog("SYS", `Execution finished with status: ${status}`);
+        }
+
+        done = true;
+      }
+    } catch (error) {
+      addLog("ERR", `Execution failed: ${error}`);
+    } finally {
+      setIsExecuting(false);
+      setActiveExecutionId(null);
+      setEdges((eds) => eds.map((e) => ({ ...e, data: { ...e.data, active: false } })));
+    }
+  };
+
+  const cancelExecution = async () => {
+    if (!activeExecutionId) {
+      return;
+    }
+    try {
+      await api.workflows.cancelExecution(activeExecutionId);
+      addLog("SYS", `Cancellation requested for ${activeExecutionId}`);
+    } catch (error) {
+      addLog("ERR", `Failed to cancel execution: ${error}`);
+    }
   };
 
   const resetWorkflow = () => {
@@ -475,7 +497,7 @@ function WorkflowBuilderInner({ workflowId }: WorkflowBuilderProps) {
     addLog("SYS", "Workflow reset.");
   };
 
-  const saveWorkflow = async () => {
+  const saveWorkflow = async (): Promise<string | null> => {
     const steps = nodes.map((node) => ({
       id: node.id,
       name: node.data.label,
@@ -498,12 +520,16 @@ function WorkflowBuilderInner({ workflowId }: WorkflowBuilderProps) {
       if (workflowId) {
         await api.workflows.update(workflowId, workflowData);
         addLog("OK", `Workflow "${workflowName}" saved.`);
-      } else {
-        const result = await api.workflows.create(workflowData as any);
-        addLog("OK", `Workflow "${workflowName}" created.`);
+        return workflowId;
       }
+
+      const result = await api.workflows.create(workflowData as any);
+      const createdId = result.workflow.id;
+      addLog("OK", `Workflow "${workflowName}" created.`);
+      return createdId;
     } catch (error) {
       addLog("ERR", `Failed to save workflow: ${error}`);
+      return null;
     }
   };
 
@@ -801,7 +827,7 @@ function WorkflowBuilderInner({ workflowId }: WorkflowBuilderProps) {
           <div className="flex items-center gap-1 text-[10px] font-mono text-white/50">
             <span className="text-cyan-400/50">{nodes.length}</span>
             <span className="text-white/20">nodes</span>
-            <span className="text-white/20 mx-1">•</span>
+            <span className="text-white/20 mx-1">�?�</span>
             <span className="text-cyan-400/50">{edges.length}</span>
             <span className="text-white/20">edges</span>
           </div>
@@ -823,15 +849,15 @@ function WorkflowBuilderInner({ workflowId }: WorkflowBuilderProps) {
             <span className="text-xs">Save</span>
           </button>
           <button
-            onClick={executeWorkflow}
-            disabled={isExecuting || nodes.length === 0}
+            onClick={isExecuting ? cancelExecution : executeWorkflow}
+            disabled={nodes.length === 0}
             className="flex items-center gap-2 px-4 py-1.5 bg-gradient-to-r from-cyan-500 to-cyan-600 text-black text-xs font-medium rounded-lg disabled:opacity-50 disabled:cursor-not-allowed transition-all"
             style={{ boxShadow: "0 0 20px rgba(0, 212, 255, 0.3)" }}
           >
             {isExecuting ? (
               <>
                 <div className="w-2 h-2 rounded-full bg-black animate-pulse" />
-                <span className="font-mono">Running...</span>
+                <span className="font-mono">Cancel</span>
               </>
             ) : (
               <>
@@ -1050,3 +1076,9 @@ export function WorkflowBuilder({ workflowId }: WorkflowBuilderProps) {
     </ReactFlowProvider>
   );
 }
+
+
+
+
+
+

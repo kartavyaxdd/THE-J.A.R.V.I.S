@@ -32,7 +32,6 @@ import {
   type BrowserRunRecord,
   type ChatSessionRecord,
   type DeepHealthResponse,
-  type DesktopSnapshotResponse,
   type DesktopTrustStatusResponse,
   type GoalRecord,
   type ReminderRecord,
@@ -54,7 +53,6 @@ export function Dashboard() {
   const [sessions, setSessions] = useState<ChatSessionRecord[]>([]);
   const [workflowCount, setWorkflowCount] = useState(0);
   const [desktopTrust, setDesktopTrust] = useState<DesktopTrustStatusResponse | null>(null);
-  const [desktopSnapshot, setDesktopSnapshot] = useState<DesktopSnapshotResponse | null>(null);
   const [missionFeed, setMissionFeed] = useState<MissionEvent[]>(getMissionFeed().slice(0, 4));
   const [commandResult, setCommandResult] = useState("");
   const [soulUnavailable, setSoulUnavailable] = useState(false);
@@ -135,15 +133,6 @@ export function Dashboard() {
         }
         if (trustResult.status === "fulfilled") {
           setDesktopTrust(trustResult.value);
-        }
-
-        if (trustResult.status === "fulfilled" && trustResult.value.trusted) {
-          const snapshot = await jarvisApi.desktopSnapshot().catch(() => null);
-          if (!cancelled) {
-            setDesktopSnapshot(snapshot);
-          }
-        } else {
-          setDesktopSnapshot(null);
         }
       } catch (loadError) {
         if (!cancelled) {
@@ -360,9 +349,13 @@ export function Dashboard() {
             <Monitor className="w-3.5 h-3.5 text-[#00d4ff]" />
             <span className="text-xs text-white" style={{ fontWeight: 500 }}>Desktop Heads-Up</span>
           </div>
-          <div className="text-[12px] text-[#e2e2ea]">{desktopSnapshot?.active_window?.title || "No trusted desktop session"}</div>
+          <div className="text-[12px] text-[#e2e2ea]">
+            {desktopTrust?.trusted ? (desktopTrust.device_name || "Trusted desktop session active") : "No trusted desktop session"}
+          </div>
           <div className="text-[11px] text-[#6b6b80] mt-1">
-            {desktopSnapshot?.summary || "Unlock desktop trust to monitor your main machine from the phone."}
+            {desktopTrust?.trusted
+              ? "Desktop access is available. Open the Desktop page when you want a live snapshot or remote control."
+              : "Open Desktop when you want Jarvis to capture or inspect your main machine."}
           </div>
         </GlassPanel>
         <GlassPanel className="p-4">

@@ -6,6 +6,12 @@ import { router } from "./routes";
 import { AuthGate } from "./components/jarvis/AuthGate";
 import { GOOGLE_MOBILE_REDIRECT_URI, jarvisApi, normalizeError } from "./lib/jarvis";
 import { recordMissionEvent } from "./lib/missionFeed";
+import {
+  addPhoneCompanionListener,
+  clearPendingPhoneCompanionEvent,
+  getPendingPhoneCompanionEvent,
+  startPhoneCompanionMonitoring,
+} from "./lib/phoneCompanionNative";
 
 export default function App() {
   useEffect(() => {
@@ -103,6 +109,78 @@ export default function App() {
 
     return () => {
       void listener.then((subscription) => subscription.remove());
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!Capacitor.isNativePlatform()) {
+      return;
+    }
+
+    let disposed = false;
+    const subscriptions: Array<{ remove: () => Promise<void> }> = [];
+
+    async function navigateToCompanion(reason: string) {
+      if (disposed) {
+        return;
+      }
+      recordMissionEvent({
+        category: "voice",
+        status: "active",
+        title: "Real call companion event",
+        description: reason,
+        source: "android-companion",
+      });
+      await router.navigate("/companion");
+    }
+
+    async function setupCompanionBridge() {
+      try {
+        const monitoring = await startPhoneCompanionMonitoring();
+        if (monitoring.event && monitoring.event.state !== "ended") {
+          await navigateToCompanion(`Pending native call event: ${monitoring.event.state}`);
+        } else {
+          const pending = await getPendingPhoneCompanionEvent();
+          if (pending && pending.state !== "ended") {
+            await clearPendingPhoneCompanionEvent();
+            await navigateToCompanion(`Pending native call event: ${pending.state}`);
+          }
+        }
+
+        const ringing = await addPhoneCompanionListener("call_ringing", async (event) => {
+          const provider = String(event?.provider || "cellular");
+          const providerLabel = provider === "whatsapp" ? "WhatsApp" : "phone";
+          await navigateToCompanion(`Incoming ${providerLabel} call detected: ${String(event?.callerLabel || "Unknown caller")}`);
+        });
+        const started = await addPhoneCompanionListener("call_started", async (event) => {
+          const provider = String(event?.provider || "cellular");
+          await navigateToCompanion(provider === "whatsapp" ? "Active WhatsApp call detected" : "Active phone call detected");
+        });
+
+        if (ringing) {
+          subscriptions.push(ringing);
+        }
+        if (started) {
+          subscriptions.push(started);
+        }
+      } catch (error) {
+        recordMissionEvent({
+          category: "voice",
+          status: "error",
+          title: "Companion bridge failed",
+          description: normalizeError(error),
+          source: "android-companion",
+        });
+      }
+    }
+
+    void setupCompanionBridge();
+
+    return () => {
+      disposed = true;
+      subscriptions.forEach((subscription) => {
+        void subscription.remove();
+      });
     };
   }, []);
 

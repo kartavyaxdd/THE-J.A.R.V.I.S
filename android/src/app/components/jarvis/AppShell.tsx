@@ -1,7 +1,7 @@
 import { Outlet, NavLink, useLocation } from "react-router";
 import {
   LayoutDashboard, MessageSquare, Mic, Activity, Monitor,
-  Globe, Workflow, Code2, Puzzle, Brain, DollarSign, Settings,
+  Globe, Workflow, Code2, Puzzle, Brain, DollarSign, Settings, PhoneIncoming,
   MoreHorizontal, X
 } from "lucide-react";
 import { useState } from "react";
@@ -15,6 +15,7 @@ const mainTabs = [
 ];
 
 const moreItems = [
+  { to: "/companion", icon: PhoneIncoming, label: "Companion" },
   { to: "/desktop", icon: Monitor, label: "Desktop" },
   { to: "/browser", icon: Globe, label: "Browser" },
   { to: "/workflows", icon: Workflow, label: "Workflows" },

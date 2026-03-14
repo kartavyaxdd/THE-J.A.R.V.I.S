@@ -75,6 +75,18 @@ class DesktopCompanionService:
             session["last_active_at"] = time.time()
             return dict(session)
 
+    def get_session_for_device(self, device_id: str) -> Optional[Dict[str, Any]]:
+        if not device_id:
+            return None
+        with self._lock:
+            session_id = self._device_index.get(device_id)
+            if not session_id:
+                return None
+            session = self._sessions.get(session_id)
+            if not session:
+                return None
+            return dict(session)
+
     def lock_session(self, remote_control_token: str, reason: str = "locked_by_user") -> bool:
         session = self.get_session(remote_control_token)
         if not session:
@@ -85,7 +97,7 @@ class DesktopCompanionService:
     def status(self, remote_control_token: str, device_id: Optional[str] = None, device_name: str = "") -> Dict[str, Any]:
         session = self.get_session(remote_control_token)
         if not session and device_id:
-            session = self.get_or_create_session(device_id=device_id, device_name=device_name or "Unknown device")
+            session = self.get_session_for_device(device_id)
         if not session:
             return {
                 "active": False,

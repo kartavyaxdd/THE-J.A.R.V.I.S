@@ -74,11 +74,13 @@ class AndroidCallService:
         self,
         *,
         agent_service: Any,
+        chat_service: Any,
         stt_service: Any,
         voice_service: Any,
         telegram_service: Optional[Any] = None,
     ) -> None:
         self._agent_service = agent_service
+        self._chat_service = chat_service
         self._stt_service = stt_service
         self._voice_service = voice_service
         self._telegram_service = telegram_service
@@ -195,6 +197,7 @@ class AndroidCallService:
         session = BrowserVoiceCallSession(
             send_event=_send_event,
             agent_service=self._agent_service,
+            chat_service=self._chat_service,
             stt_service=self._stt_service,
             voice_service=self._voice_service,
             settings=settings,
@@ -394,7 +397,7 @@ class AndroidCallService:
         settings_service = SettingsService.get()
         return BrowserVoiceSettings(
             wake_word=(settings_service.get_value("wake_word", VOICE_WAKE_WORD) or VOICE_WAKE_WORD).strip().lower(),
-            silence_ms=int(settings_service.get_value("voice_silence_ms", 1000) or 1000),
+            silence_ms=int(settings_service.get_value("voice_silence_ms", 700) or 700),
             continuous_mode=True,
         )
 

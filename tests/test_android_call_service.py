@@ -1,4 +1,8 @@
+import sys
 import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from app.services.android_call_service import AndroidCallService
 
@@ -17,6 +21,7 @@ class AndroidCallServiceTests(unittest.TestCase):
         self.telegram = _FakeTelegramService()
         self.service = AndroidCallService(
             agent_service=object(),
+            chat_service=object(),
             stt_service=object(),
             voice_service=object(),
             telegram_service=self.telegram,

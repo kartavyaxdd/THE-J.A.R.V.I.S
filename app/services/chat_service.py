@@ -19,6 +19,7 @@ DEFAULT_DEVICE_ID   = "default"
 DEFAULT_DEVICE_NAME = "Desktop"
 from app.models import ChatMessage, ChatHistory
 from app.services.groq_service import GroqService
+from app.services.gemini_service import GeminiService
 from app.services.realtime_service import RealtimeGroqService
 from app.services.personality_engine import PersonalityEngine
 from app.services.self_learning_service import SelfLearningService
@@ -39,6 +40,7 @@ class ChatService:
     def __init__(
         self,
         groq_service: GroqService,
+        gemini_service: Optional[GeminiService] = None,
         realtime_service: RealtimeGroqService = None,
         memory_service=None,
         personality_engine: Optional[PersonalityEngine] = None,
@@ -48,6 +50,7 @@ class ChatService:
         graph_service: Optional[GraphService] = None,
     ):
         self.groq_service = groq_service
+        self.gemini_service = gemini_service
         self.realtime_service = realtime_service
         # OrderedDict gives O(1) LRU eviction: move_to_end on access, popitem(last=False) to evict oldest.
         self.sessions: OrderedDict[str, List[ChatMessage]] = OrderedDict()
@@ -64,6 +67,8 @@ class ChatService:
         self._goals = None    # GoalService
         # Maps session_id → {device_id, device_name, created_at}
         self._session_meta: Dict[str, dict] = {}
+        self._pending_save_sessions: set[str] = set()
+        self._pending_save_lock = threading.Lock()
 
     # ── Device helpers ─────────────────────────────────────────────────────
 
@@ -140,6 +145,7 @@ class ChatService:
                     "device_id":   chat_dict.get("device_id",   DEFAULT_DEVICE_ID),
                     "device_name": chat_dict.get("device_name", DEFAULT_DEVICE_NAME),
                     "created_at":  chat_dict.get("created_at",  0.0),
+                    "chat_provider": chat_dict.get("chat_provider", ""),
                 }
             return True
         except Exception as e:
@@ -195,6 +201,32 @@ class ChatService:
 
     def get_session_device_name(self, session_id: str) -> str:
         return self._session_meta.get(session_id, {}).get("device_name", DEFAULT_DEVICE_NAME)
+
+    def _get_chat_provider(self, session_id: str, allow_gemini: bool = False):
+        meta = self._session_meta.setdefault(session_id, {})
+        if not allow_gemini or not self.gemini_service or not self.gemini_service.is_configured():
+            meta["chat_provider"] = "groq"
+            return "groq", self.groq_service
+
+        chosen = (meta.get("chat_provider") or "").strip().lower()
+        if chosen == "groq":
+            return "groq", self.groq_service
+        if chosen == "gemini":
+            return "gemini", self.gemini_service
+
+        meta["chat_provider"] = "gemini"
+        return "gemini", self.gemini_service
+
+    def _looks_like_provider_failure(self, text: str) -> bool:
+        normalized = (text or "").strip().lower()
+        if not normalized:
+            return True
+        failure_markers = (
+            "i'm sorry, i'm having trouble processing your request",
+            "i'm sorry, i'm having trouble streaming the response",
+            "error:",
+        )
+        return any(marker in normalized for marker in failure_markers)
 
     def get_chat_history(self, session_id: str) -> List[ChatMessage]:
         return self.sessions.get(session_id, [])
@@ -407,7 +439,13 @@ class ChatService:
     # PROCESS MESSAGES
     # ──────────────────────────────────────────────────────────────────────
 
-    def process_message(self, session_id: str, user_message: str, additional_context: str = "") -> str:
+    def process_message(
+        self,
+        session_id: str,
+        user_message: str,
+        additional_context: str = "",
+        allow_gemini: bool = False,
+    ) -> str:
 
         self.add_message(session_id, "user", user_message)
         chat_history = self.format_history_for_llm(session_id, exclude_last=True)
@@ -426,20 +464,131 @@ class ChatService:
         if additional_context:
             soul_context += f"\n\n[ADVANCED REASONING]\n{additional_context}"
 
-        response = self.groq_service.get_response(
+        provider_name, provider = self._get_chat_provider(session_id, allow_gemini=allow_gemini)
+        response = provider.get_response(
             question=user_message,
             chat_history=chat_history,
             soul_context=soul_context,
         )
+        if provider_name == "gemini" and not response:
+            logger.warning("Gemini main chat returned no response; falling back to Groq")
+            self._session_meta.setdefault(session_id, {})["chat_provider"] = "groq"
+            response = self.groq_service.get_response(
+                question=user_message,
+                chat_history=chat_history,
+                soul_context=soul_context,
+            )
+        elif provider_name == "groq" and allow_gemini and self.gemini_service and self.gemini_service.is_configured():
+            self._session_meta.setdefault(session_id, {})["chat_provider"] = "groq"
+            if self._looks_like_provider_failure(response):
+                fallback = self.gemini_service.get_response(
+                    question=user_message,
+                    chat_history=chat_history,
+                    soul_context=soul_context,
+                )
+                if fallback:
+                    logger.warning("Groq main chat failed; falling back to Gemini")
+                    self._session_meta.setdefault(session_id, {})["chat_provider"] = "gemini"
+                    response = fallback
 
         self.add_message(session_id, "assistant", response)
 
-        # Persist immediately so chat history survives across restarts
-        self.save_chat_session(session_id)
+        # Persist outside the response hot path.
+        self._schedule_chat_session_save(session_id)
 
         # Run soul updates in background so the response returns faster
         self._trigger_soul_updates(user_message, response, background=True)
 
+        return response
+
+    def _build_fast_chat_context(self, user_message: str) -> str:
+        from app.utils.time_info import get_time_information
+
+        parts = [
+            f"Current time: {get_time_information()}.",
+            "Reply naturally, quickly, and helpfully in 2-4 sentences unless the user asks for depth.",
+        ]
+
+        try:
+            if self._memory:
+                mood_context = (self._memory.get_mood_context_for_prompt() or "").strip()
+                if mood_context:
+                    parts.append(mood_context[:320])
+            if self._personality:
+                personality_context = (self._personality.get_personality_context() or "").strip()
+                if personality_context:
+                    parts.append(personality_context[:360])
+        except Exception as e:
+            logger.debug("Fast chat context build failed: %s", e)
+
+        return "\n".join(part for part in parts if part).strip()
+
+    def _schedule_chat_session_save(self, session_id: str) -> None:
+        with self._pending_save_lock:
+            if session_id in self._pending_save_sessions:
+                return
+            self._pending_save_sessions.add(session_id)
+
+        def _save():
+            try:
+                self.save_chat_session(session_id)
+            finally:
+                with self._pending_save_lock:
+                    self._pending_save_sessions.discard(session_id)
+
+        ThreadManager.get().fire_and_forget(_save)
+
+    def process_message_fast_chat(
+        self,
+        session_id: str,
+        user_message: str,
+        additional_context: str = "",
+        allow_gemini: bool = False,
+    ) -> str:
+        """
+        Fast conversational path for ordinary back-and-forth chat.
+        Uses the fast model with compact context instead of the full soul assembly.
+        """
+        self.add_message(session_id, "user", user_message)
+        chat_history = self.format_history_for_llm(session_id, exclude_last=True)[-4:]
+
+        soul_context = self._build_fast_chat_context(user_message)
+        if additional_context:
+            soul_context += f"\n\n[FAST CONTEXT]\n{additional_context}"
+
+        provider_name, provider = self._get_chat_provider(session_id, allow_gemini=allow_gemini)
+        response = provider.get_response(
+            question=user_message,
+            chat_history=chat_history,
+            soul_context=soul_context,
+            model_task="fast",
+        )
+        if provider_name == "gemini" and not response:
+            logger.warning("Gemini fast chat returned no response; falling back to Groq")
+            self._session_meta.setdefault(session_id, {})["chat_provider"] = "groq"
+            response = self.groq_service.get_response(
+                question=user_message,
+                chat_history=chat_history,
+                soul_context=soul_context,
+                model_task="fast",
+            )
+        elif provider_name == "groq" and allow_gemini and self.gemini_service and self.gemini_service.is_configured():
+            self._session_meta.setdefault(session_id, {})["chat_provider"] = "groq"
+            if self._looks_like_provider_failure(response):
+                fallback = self.gemini_service.get_response(
+                    question=user_message,
+                    chat_history=chat_history,
+                    soul_context=soul_context,
+                    model_task="fast",
+                )
+                if fallback:
+                    logger.warning("Groq fast chat failed; falling back to Gemini")
+                    self._session_meta.setdefault(session_id, {})["chat_provider"] = "gemini"
+                    response = fallback
+
+        self.add_message(session_id, "assistant", response)
+        self._schedule_chat_session_save(session_id)
+        self._trigger_soul_updates(user_message, response, background=True)
         return response
 
     def process_message_fast(self, session_id: str, user_message: str) -> str:
@@ -447,34 +596,7 @@ class ChatService:
         Fast conversational path for short chat-only requests.
         Uses the cheaper model with minimal context and skips heavy soul assembly.
         """
-        from app.utils.time_info import get_time_information
-
-        self.add_message(session_id, "user", user_message)
-        chat_history = self.format_history_for_llm(session_id, exclude_last=True)[-3:]
-        soul_context = f"Current time: {get_time_information()}.\nReply naturally in 1-2 short sentences."
-
-        try:
-            current_mood = "neutral"
-            if self._memory:
-                mood_result = self._memory.update_mood(user_message)
-                current_mood = mood_result.get("mood", "neutral")
-                soul_context += f"\n{self._memory.get_mood_context_for_prompt()}"
-            if self._personality:
-                self._personality.evolve_traits(user_message, mood=current_mood)
-        except Exception as e:
-            logger.debug("Fast-path soul update failed: %s", e)
-
-        response = self.groq_service.get_response(
-            question=user_message,
-            chat_history=chat_history,
-            soul_context=soul_context,
-            model_task="fast",
-        )
-
-        self.add_message(session_id, "assistant", response)
-        self.save_chat_session(session_id)
-        self._trigger_soul_updates(user_message, response, background=True)
-        return response
+        return self.process_message_fast_chat(session_id, user_message)
 
     def process_realtime_message(self, session_id: str, user_message: str) -> str:
 
@@ -491,7 +613,7 @@ class ChatService:
 
         self.add_message(session_id, "assistant", response)
 
-        self.save_chat_session(session_id)
+        self._schedule_chat_session_save(session_id)
 
         # Run soul updates in background so the response returns faster
         self._trigger_soul_updates(user_message, response, background=True)
@@ -504,6 +626,7 @@ class ChatService:
         user_message: str, 
         additional_context: str = "",
         voice_fast: bool = False,
+        allow_gemini: bool = False,
     ) -> Iterator[str]:
         """
         Stream the assistant's response token by token with performance optimizations.
@@ -538,23 +661,43 @@ class ChatService:
             # Use optimized streaming with performance monitoring
             start_time = time.time()
             
-            for chunk in self.groq_service.get_response_stream(
+            provider_name, provider = self._get_chat_provider(session_id, allow_gemini=allow_gemini)
+            chunk_source = provider.get_response_stream(
                 question=user_message,
                 chat_history=chat_history[-4:] if voice_fast else chat_history,
                 soul_context=soul_context,
                 model_task="fast" if voice_fast else "main",
                 skip_retrieval=voice_fast,
-            ):
+            )
+
+            saw_chunk = False
+            for chunk in chunk_source:
                 self.sessions[session_id][-1].content += chunk
                 chunk_count += 1
+                saw_chunk = True
                 if chunk_count % SAVE_EVERY_N_CHUNKS == 0:
-                    # Async save to avoid blocking the stream
-                    threading.Thread(target=self.save_chat_session, args=(session_id,), daemon=True).start()
+                    self._schedule_chat_session_save(session_id)
                 yield chunk
+
+            if provider_name == "gemini" and not saw_chunk:
+                logger.warning("Gemini stream returned no chunks; falling back to Groq")
+                self._session_meta.setdefault(session_id, {})["chat_provider"] = "groq"
+                for chunk in self.groq_service.get_response_stream(
+                    question=user_message,
+                    chat_history=chat_history[-4:] if voice_fast else chat_history,
+                    soul_context=soul_context,
+                    model_task="fast" if voice_fast else "main",
+                    skip_retrieval=voice_fast,
+                ):
+                    self.sessions[session_id][-1].content += chunk
+                    chunk_count += 1
+                    if chunk_count % SAVE_EVERY_N_CHUNKS == 0:
+                        self._schedule_chat_session_save(session_id)
+                    yield chunk
             
             # Final save and metrics
             final_response = self.sessions[session_id][-1].content
-            self.save_chat_session(session_id)
+            self._schedule_chat_session_save(session_id)
             
             response_time = time.time() - start_time
             logger.info("[STREAM] Completed | Chunks: %d | Response length: %d chars | Time: %.2fs", 
@@ -565,6 +708,73 @@ class ChatService:
             
         except Exception as e:
             logger.error("[STREAM] Failed: %s", e)
+            yield f"Error: {str(e)}"
+
+    def process_message_stream_fast_chat(
+        self,
+        session_id: str,
+        user_message: str,
+        additional_context: str = "",
+        allow_gemini: bool = False,
+    ) -> Iterator[str]:
+        """
+        Stream the fast conversational path for routine back-and-forth chat.
+        """
+        self.add_message(session_id, "user", user_message)
+        self.add_message(session_id, "assistant", "")
+        chat_history = self.format_history_for_llm(session_id, exclude_last=True)[-4:]
+
+        soul_context = self._build_fast_chat_context(user_message)
+        if additional_context:
+            soul_context += f"\n\n[FAST CONTEXT]\n{additional_context}"
+
+        chunk_count = 0
+        try:
+            start_time = time.time()
+            provider_name, provider = self._get_chat_provider(session_id, allow_gemini=allow_gemini)
+            saw_chunk = False
+            for chunk in provider.get_response_stream(
+                question=user_message,
+                chat_history=chat_history,
+                soul_context=soul_context,
+                model_task="fast",
+                skip_retrieval=True,
+            ):
+                self.sessions[session_id][-1].content += chunk
+                chunk_count += 1
+                saw_chunk = True
+                if chunk_count % SAVE_EVERY_N_CHUNKS == 0:
+                    self._schedule_chat_session_save(session_id)
+                yield chunk
+
+            if provider_name == "gemini" and not saw_chunk:
+                logger.warning("Gemini fast chat stream returned no chunks; falling back to Groq")
+                self._session_meta.setdefault(session_id, {})["chat_provider"] = "groq"
+                for chunk in self.groq_service.get_response_stream(
+                    question=user_message,
+                    chat_history=chat_history,
+                    soul_context=soul_context,
+                    model_task="fast",
+                    skip_retrieval=True,
+                ):
+                    self.sessions[session_id][-1].content += chunk
+                    chunk_count += 1
+                    if chunk_count % SAVE_EVERY_N_CHUNKS == 0:
+                        self._schedule_chat_session_save(session_id)
+                    yield chunk
+
+            final_response = self.sessions[session_id][-1].content
+            self._schedule_chat_session_save(session_id)
+            response_time = time.time() - start_time
+            logger.info(
+                "[FAST-CHAT-STREAM] Completed | Chunks: %d | Response length: %d chars | Time: %.2fs",
+                chunk_count,
+                len(final_response),
+                response_time,
+            )
+            self._trigger_soul_updates(user_message, final_response, background=True)
+        except Exception as e:
+            logger.error("[FAST-CHAT-STREAM] Failed: %s", e)
             yield f"Error: {str(e)}"
 
     def process_realtime_message_stream(self, session_id: str, user_message: str) -> Iterator[Union[str, dict]]:
@@ -586,12 +796,12 @@ class ChatService:
                 self.sessions[session_id][-1].content += chunk
                 chunk_count += 1
                 if chunk_count % SAVE_EVERY_N_CHUNKS == 0:
-                    self.save_chat_session(session_id)
+                    self._schedule_chat_session_save(session_id)
                 yield chunk
         finally:
             final_response = self.sessions[session_id][-1].content
             logger.info("[REALTIME-STREAM] Completed | Chunks: %d | Response length: %d chars", chunk_count, len(final_response))
-            self.save_chat_session(session_id)
+            self._schedule_chat_session_save(session_id)
             self._trigger_soul_updates(user_message, final_response, background=True)
 
     def save_chat_session(self, session_id: str):
@@ -608,6 +818,7 @@ class ChatService:
             "device_id":   device_id,
             "device_name": meta.get("device_name", DEFAULT_DEVICE_NAME),
             "created_at":  meta.get("created_at",  time.time()),
+            "chat_provider": meta.get("chat_provider", ""),
             "updated_at":  time.time(),
             "messages": [{"role": msg.role, "content": msg.content} for msg in messages],
         }

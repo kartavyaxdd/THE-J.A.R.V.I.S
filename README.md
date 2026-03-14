@@ -47,6 +47,21 @@ Archived or prototype material has been moved out of the hot path:
 3. Fill in `.env`.
 4. Run `./start.ps1` on Windows.
 
+### Phone Call Setup
+
+Tier 6.3 inbound calling expects these `.env` values:
+
+- `PUBLIC_BASE_URL`: public HTTPS base URL that Twilio can reach, such as an `ngrok` tunnel
+- `TWILIO_ACCOUNT_SID`
+- `TWILIO_AUTH_TOKEN`
+- `TWILIO_PHONE_NUMBER`
+- `TWILIO_CALLER_ALLOWLIST`: comma-separated allowed caller numbers in E.164 format
+- `TWILIO_LOOKUP_ENABLED=true` to enable Twilio Lookup enrichment
+
+Configure the Twilio voice webhook to `POST` to:
+
+- `/phone/twilio/voice/incoming`
+
 ## Run
 
 - Backend only: `python -m uvicorn app.main:app --host 0.0.0.0 --port 8000`

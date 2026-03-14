@@ -32,10 +32,16 @@ public class JarvisCallForegroundService extends Service {
             return START_NOT_STICKY;
         }
 
+        String contentTitle = intent != null && intent.getStringExtra("title") != null
+            ? intent.getStringExtra("title")
+            : "JARVIS Call";
         String contentText = intent != null && intent.getStringExtra("status") != null
             ? intent.getStringExtra("status")
             : "Maintaining the active Jarvis call session";
-        startForeground(NOTIFICATION_ID, buildNotification(contentText));
+        String actionLabel = intent != null && intent.getStringExtra("actionLabel") != null
+            ? intent.getStringExtra("actionLabel")
+            : "Hang up";
+        startForeground(NOTIFICATION_ID, buildNotification(contentTitle, contentText, actionLabel));
         return START_STICKY;
     }
 
@@ -49,7 +55,7 @@ public class JarvisCallForegroundService extends Service {
             NotificationChannel channel = new NotificationChannel(
                 CHANNEL_ID,
                 "Jarvis Calls",
-                NotificationManager.IMPORTANCE_LOW
+                NotificationManager.IMPORTANCE_HIGH
             );
             channel.setDescription("Foreground call handling for Jarvis Android calls");
             NotificationManager manager = getSystemService(NotificationManager.class);
@@ -59,7 +65,7 @@ public class JarvisCallForegroundService extends Service {
         }
     }
 
-    private Notification buildNotification(String contentText) {
+    private Notification buildNotification(String contentTitle, String contentText, String actionLabel) {
         Intent openAppIntent = new Intent(this, MainActivity.class);
         PendingIntent contentIntent = PendingIntent.getActivity(
             this,
@@ -78,13 +84,15 @@ public class JarvisCallForegroundService extends Service {
         );
 
         return new NotificationCompat.Builder(this, CHANNEL_ID)
-            .setContentTitle("JARVIS Call")
+            .setContentTitle(contentTitle)
             .setContentText(contentText)
             .setSmallIcon(android.R.drawable.sym_call_incoming)
             .setContentIntent(contentIntent)
-            .addAction(android.R.drawable.ic_menu_close_clear_cancel, "Hang up", stopPendingIntent)
+            .addAction(android.R.drawable.ic_menu_close_clear_cancel, actionLabel, stopPendingIntent)
             .setOngoing(true)
             .setCategory(NotificationCompat.CATEGORY_CALL)
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
             .build();
     }
 }

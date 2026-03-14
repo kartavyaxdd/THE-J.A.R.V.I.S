@@ -71,9 +71,10 @@ interface WorkflowCardProps {
   onEdit: (workflow: api.Workflow) => void;
   onDelete: (id: string) => void;
   onViewExecutions: (workflow: api.Workflow) => void;
+  onOpenBuilder: (workflowId: string) => void;
 }
 
-function WorkflowCard({ workflow, onExecute, onEdit, onDelete, onViewExecutions }: WorkflowCardProps) {
+function WorkflowCard({ workflow, onExecute, onEdit, onDelete, onViewExecutions, onOpenBuilder }: WorkflowCardProps) {
   const [menuOpen, setMenuOpen] = useState(false);
   const [expanded, setExpanded] = useState(false);
 
@@ -186,7 +187,7 @@ function WorkflowCard({ workflow, onExecute, onEdit, onDelete, onViewExecutions 
                 <Play className="w-4 h-4" />
               </button>
               <button
-                onClick={() => navigate(`/workflows/builder/${workflow.id}`)}
+                onClick={() => onOpenBuilder(workflow.id)}
                 className="p-2 rounded-lg hover:bg-cyan-500/10 text-white/60 hover:text-cyan-400 transition-colors"
                 title="Visual Builder"
               >
@@ -387,7 +388,25 @@ export function Workflows() {
       if (editingWorkflow) {
         await api.workflows.update(editingWorkflow.id, workflowData);
       } else {
-        await api.workflows.create(workflowData as any);
+        const createPayload = {
+          ...workflowData,
+          steps: [
+            {
+              id: "step1",
+              name: "Initial Step",
+              action: { type: "log", params: { message: "Workflow created" } },
+              next_steps: [],
+            },
+          ],
+        };
+        const created = await api.workflows.create(createPayload as any);
+
+        setShowForm(false);
+        setEditingWorkflow(null);
+        setFormData({ name: "", description: "", enabled: true, tags: "" });
+        await loadWorkflows();
+        navigate(`/workflows/builder/${created.workflow.id}`);
+        return;
       }
 
       setShowForm(false);
@@ -541,6 +560,7 @@ export function Workflows() {
                 onEdit={handleEdit}
                 onDelete={handleDelete}
                 onViewExecutions={handleViewExecutions}
+                onOpenBuilder={(workflowId) => navigate(`/workflows/builder/${workflowId}`)}
               />
             ))}
           </AnimatePresence>
@@ -805,3 +825,5 @@ export function Workflows() {
     </div>
   );
 }
+
+

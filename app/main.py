@@ -26,7 +26,7 @@ from config import VOICE_TTS_VOICE, VOICE_WAKE_WORD, CHATS_DATA_DIR, BASE_DIR, S
 from app.services.usage_tracker import UsageTracker
 from fastapi.responses import JSONResponse
 
-# ── Auth token (deterministic SHA-256 of PIN so no state needed) ──────────────
+# �"?�"? Auth token (deterministic SHA-256 of PIN so no state needed) �"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?
 _AUTH_ENABLED = False
 # Paths that are ALWAYS public (page shell + auth routes)
 _AUTH_SKIP_PATHS = set()
@@ -34,16 +34,16 @@ _AUTH_SKIP_PATHS = set()
 # Cross-device unlock token (separate from login PIN)
 _CROSS_DEVICE_LOCKED = False
 
-# PC command override token — lets mobile users run server-side tasks after entering a code
+# PC command override token �?" lets mobile users run server-side tasks after entering a code
 _PC_CMD_LOCKED = False
-# Only these API prefixes require auth — everything else (static, page) is public
+# Only these API prefixes require auth �?" everything else (static, page) is public
 _AUTH_PROTECTED_PREFIXES = tuple()
 
-# ── TTS config ───────────────────────────────────────────────────────────────
+# �"?�"? TTS config �"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?
 TTS_VOICE = VOICE_TTS_VOICE
 TTS_RATE = os.getenv("TTS_RATE", "+22%")
 
-# ── Sentence splitter for inline TTS (ported from Learn-and-delete) ──────────
+# �"?�"? Sentence splitter for inline TTS (ported from Learn-and-delete) �"?�"?�"?�"?�"?�"?�"?�"?�"?�"?
 _SENTENCE_END_RE = re.compile(r'(?<=[.!?])\s+')
 
 SPLIT_RE = re.compile(r"(?<=[.!?,\s;:])\s+")
@@ -127,7 +127,7 @@ from fastapi import BackgroundTasks, FastAPI, File, Form, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from app.models import (
     ChatRequest, ChatResponse,
@@ -154,6 +154,7 @@ from app.models import (
 )
 from app.services.vector_store import VectorStoreService
 from app.services.groq_service import GroqService
+from app.services.gemini_service import GeminiService
 from app.services.nim_service import NIMService
 from app.services.realtime_service import RealtimeGroqService
 from app.services.chat_service import ChatService
@@ -180,7 +181,11 @@ from app.services.voice_service import VoiceService
 from app.services.vad_service import VADService
 from app.services.browser_voice_call import BrowserVoiceCallSession, BrowserVoiceSettings
 from app.services.android_call_service import AndroidCallService
+from app.services.android_companion_service import AndroidCompanionService
+from app.services.conversation_routing import should_use_fast_conversation
 from app.services.browser_agent_service import get_browser_agent_service
+from app.services.phone_call_service import PhoneCallService
+from app.services.phone_osint_service import PhoneOSINTService
 from app.services.reminder_service import ReminderService
 from app.services.telegram_service import TelegramService
 from app.services.telegram_bot_service import TelegramBotService
@@ -234,6 +239,7 @@ logger = logging.getLogger("J.A.R.V.I.S")
 # ------------------------------------------------------------
 vector_store_service: VectorStoreService = None
 groq_service: GroqService = None
+gemini_service: GeminiService = None
 nim_service: NIMService = None
 realtime_service: RealtimeGroqService = None
 chat_service: ChatService = None
@@ -270,6 +276,9 @@ code_review_service: CodeReviewService = None
 testing_service: TestingService = None
 overnight_improvement_service: OvernightImprovementService = None
 android_call_service: AndroidCallService = None
+android_companion_service: AndroidCompanionService = None
+phone_osint_service: PhoneOSINTService = None
+phone_call_service: PhoneCallService = None
 
 
 class LazyServiceProxy:
@@ -372,6 +381,23 @@ class AndroidCallCreateRequest(BaseModel):
     caller_label: str = "Jarvis"
 
 
+class AndroidCompanionCreateRequest(BaseModel):
+    device_id: str
+    call_id: str
+    device_name: str = "Jarvis Android"
+    provider: str = "cellular"
+    direction: str = "unknown"
+    native_state: str = "ringing"
+    caller_number: str = ""
+    caller_label: str = "Unknown caller"
+    capabilities: Dict[str, bool] = Field(default_factory=dict)
+
+
+class AndroidCompanionEndRequest(BaseModel):
+    notes: str = ""
+    native_state: str = "ended"
+
+
 def print_title():
     """Print the J.A.R.V.I.S banner to the console when the server starts."""
     title = """
@@ -414,7 +440,7 @@ def _generate_pwa_icons():
             img.save(str(frontend_dir / f"icon-{size}.png"))
             logger.info(f"Generated PWA icon: icon-{size}.png")
     except ImportError:
-        # Pillow not installed — create minimal valid 1x1 PNGs as placeholder
+        # Pillow not installed �?" create minimal valid 1x1 PNGs as placeholder
         # (browser will still install PWA, just without a nice icon)
         _minimal_png = (
             b'\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01'
@@ -432,7 +458,7 @@ def _generate_pwa_icons():
 # ------------------------------------------------------------
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    global vector_store_service, groq_service, nim_service, realtime_service, chat_service
+    global vector_store_service, groq_service, gemini_service, nim_service, realtime_service, chat_service
     global automation_service, notification_service
     global skill_service, agent_service
     global memory_service, emotional_intelligence_service, personality_engine, self_learning_service
@@ -440,7 +466,7 @@ async def lifespan(app: FastAPI):
     global voice_service, vad_service, stt_service, reminder_service
     global long_term_memory, reasoning_engine, goal_service, fact_checker
     global telegram_bot_service, codebase_service, code_review_service, testing_service, overnight_improvement_service
-    global android_call_service
+    global android_call_service, android_companion_service, phone_osint_service, phone_call_service
 
     print_title()
 
@@ -448,7 +474,7 @@ async def lifespan(app: FastAPI):
     logger.info("J.A.R.V.I.S - Starting Up...")
     logger.info("=" * 60)
 
-    # ── Generate PWA icons if missing ─────────────────────────────────────────
+    # �"?�"? Generate PWA icons if missing �"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?
     _generate_pwa_icons()
 
     # Initialize usage tracker persistence
@@ -457,29 +483,29 @@ async def lifespan(app: FastAPI):
     # Initialize settings service
     SettingsService.init(BASE_DIR / "database" / "settings.json")
 
-    # ── Pre-flight: validate required environment variables before touching any service ──
+    # Pre-flight: validate required environment variables before touching any service.
     from config import GROQ_API_KEYS, GROQ_MODEL, TAVILY_API_KEY
     _missing = []
     if not GROQ_API_KEYS:
-        _missing.append("GROQ_API_KEY  (required — get one free at https://console.groq.com)")
+        _missing.append("GROQ_API_KEY  (required - get one free at https://console.groq.com)")
     if not GROQ_MODEL:
-        _missing.append("GROQ_MODEL    (required — e.g. llama-3.3-70b-versatile)")
+        _missing.append("GROQ_MODEL    (required - e.g. llama-3.3-70b-versatile)")
     if _missing:
         _msg = (
-            "\n\n  ╔══════════════════════════════════════════════════╗\n"
-            "  ║  MISSING REQUIRED ENVIRONMENT VARIABLES          ║\n"
-            "  ╠══════════════════════════════════════════════════╣\n"
-            + "".join(f"  ║  • {v:<46}║\n" for v in _missing)
-            + "  ╠══════════════════════════════════════════════════╣\n"
-            "  ║  Create a .env file in the project root and      ║\n"
-            "  ║  add the missing keys, then restart.             ║\n"
-            "  ╚══════════════════════════════════════════════════╝\n"
+            "\n\n  +--------------------------------------------------+\n"
+            "  |  MISSING REQUIRED ENVIRONMENT VARIABLES          |\n"
+            "  +--------------------------------------------------+\n"
+            + "".join(f"  |  * {v:<46}|\n" for v in _missing)
+            + "  +--------------------------------------------------+\n"
+            "  |  Create a .env file in the project root and      |\n"
+            "  |  add the missing keys, then restart.             |\n"
+            "  +--------------------------------------------------+\n"
         )
         logger.error(_msg)
         raise RuntimeError("Missing required environment variables. See above.")
     if not TAVILY_API_KEY:
         logger.warning(
-            "TAVILY_API_KEY not set — Realtime (web search) mode will be unavailable. "
+            "TAVILY_API_KEY not set - Realtime (web search) mode will be unavailable. "
             "Get a free key at https://tavily.com"
         )
     logger.info("Pre-flight checks passed.")
@@ -496,6 +522,13 @@ async def lifespan(app: FastAPI):
         logger.info("Initializing Groq service (general queries)...")
         groq_service = GroqService(vector_store_service)
         logger.info("Groq service initialized successfully")
+
+        logger.info("Initializing Gemini chatbot service...")
+        gemini_service = GeminiService()
+        if gemini_service.is_configured():
+            logger.info("Gemini chatbot service initialized successfully")
+        else:
+            logger.info("Gemini chatbot service not configured; chatbot routes will stay on Groq")
 
         logger.info("Initializing NVIDIA NIM service...")
         nim_service = NIMService()
@@ -795,6 +828,7 @@ async def lifespan(app: FastAPI):
         logger.info("Initializing chat service (with soul integration)...")
         chat_service = ChatService(
             groq_service=groq_service,
+            gemini_service=gemini_service,
             realtime_service=realtime_service,
             memory_service=memory_service,
             personality_engine=personality_engine,
@@ -953,6 +987,7 @@ async def lifespan(app: FastAPI):
         if agent_service and stt_service and voice_service:
             android_call_service = AndroidCallService(
                 agent_service=agent_service,
+                chat_service=chat_service,
                 stt_service=stt_service,
                 voice_service=voice_service,
                 telegram_service=tg_svc,
@@ -961,6 +996,48 @@ async def lifespan(app: FastAPI):
         else:
             android_call_service = None
             logger.warning("Android call service unavailable because voice dependencies did not initialize")
+
+        logger.info("Initializing Android companion service...")
+        try:
+            if agent_service:
+                android_companion_service = AndroidCompanionService(
+                    agent_service=agent_service,
+                    groq_service=groq_service,
+                    goal_service=goal_service,
+                    reminder_service=reminder_service,
+                    self_learning_service=self_learning_service,
+                )
+                logger.info("Android companion service initialized")
+            else:
+                android_companion_service = None
+                logger.warning("Android companion service unavailable because agent service did not initialize")
+        except Exception as e:
+            android_companion_service = None
+            logger.warning("Android companion service init failed: %s", e)
+
+        logger.info("Initializing phone call services...")
+        try:
+            phone_osint_service = PhoneOSINTService(
+                BASE_DIR / "database" / "phone_calls" / "osint_cache.json"
+            )
+            if agent_service and stt_service and voice_service:
+                phone_call_service = PhoneCallService(
+                    agent_service=agent_service,
+                    stt_service=stt_service,
+                    voice_service=voice_service,
+                    osint_service=phone_osint_service,
+                )
+                if phone_call_service.is_configured:
+                    logger.info("Phone call service initialized")
+                else:
+                    logger.warning("Phone call service initialized but Twilio config is incomplete")
+            else:
+                phone_call_service = None
+                logger.warning("Phone call service unavailable because voice dependencies did not initialize")
+        except Exception as e:
+            phone_osint_service = None
+            phone_call_service = None
+            logger.warning("Phone call service init failed: %s", e)
 
         logger.info("=" * 60)
         logger.info("Service Status:")
@@ -1142,13 +1219,13 @@ app.add_middleware(
 )
 
 
-# ── Auth Middleware ────────────────────────────────────────────────────────────
+# �"?�"? Auth Middleware �"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?
 @app.middleware("http")
 async def auth_middleware(request: Request, call_next):
     return await call_next(request)
 
 
-# ── Auth Endpoints ─────────────────────────────────────────────────────────────
+# �"?�"? Auth Endpoints �"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?
 @app.get("/auth/status")
 async def auth_status():
     return {"required": False}
@@ -1184,7 +1261,7 @@ async def pc_command_status():
     return {"locked": _PC_CMD_LOCKED}
 
 
-# ── Google OAuth Endpoints ────────────────────────────────────────────────────
+# �"?�"? Google OAuth Endpoints �"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?
 @app.get("/auth/google/status")
 async def google_auth_status():
     """Check if Google OAuth tokens exist and are valid."""
@@ -1447,7 +1524,7 @@ async def google_auth_mobile_callback(request: Request, code: str = "", error: s
         return HTMLResponse(_mobile_google_callback_html(False, str(exc)), status_code=400)
 
 
-# ── Google Connector Debug Endpoints ─────────────────────────────────────────────
+# �"?�"? Google Connector Debug Endpoints �"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?
 @app.get("/integrations/status")
 async def integrations_status():
     """Return mobile-friendly integration and connector status."""
@@ -1608,7 +1685,7 @@ async def google_auth_callback(body: dict):
         return JSONResponse({"error": str(e)}, status_code=500)
 
 
-# ── Device identification helper ──────────────────────────────────────────────
+# �"?�"? Device identification helper �"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?
 def _get_device_info(request: Request) -> tuple[str, str]:
     """
     Extract device_id and device_name from request headers.
@@ -1642,6 +1719,7 @@ async def health():
         "status": "healthy",
         "vector_store": vector_store_service is not None,
         "groq_service": groq_service is not None,
+        "gemini_service": gemini_service is not None and gemini_service.is_configured(),
         "realtime_service": realtime_service is not None,
         "chat_service": chat_service is not None,
         "automation_service": automation_service is not None,
@@ -1655,7 +1733,7 @@ async def health():
 
 @app.get("/health/deep", tags=["System"])
 async def health_deep():
-    """Full system health report — every service, background thread, and resource."""
+    """Full system health report �?" every service, background thread, and resource."""
     from app.services.thread_manager import ThreadManager
 
     tracker = UsageTracker.get()
@@ -1663,9 +1741,10 @@ async def health_deep():
 
     report = {
         "status": "healthy",
-        # ── Core Services ──
+        # �"?�"? Core Services �"?�"?
         "services": {
             "groq":          groq_service is not None,
+            "gemini":        gemini_service is not None and gemini_service.is_configured(),
             "realtime":      realtime_service is not None,
             "chat":          chat_service is not None,
             "agent":         agent_service is not None,
@@ -1675,7 +1754,7 @@ async def health_deep():
             "vector_store":  vector_store_service is not None,
             "overnight":     overnight_improvement_service is not None,
         },
-        # ── Soul Services ──
+        # �"?�"? Soul Services �"?�"?
         "soul": {
             "memory":        memory_service is not None,
             "personality":   personality_engine is not None,
@@ -1684,7 +1763,7 @@ async def health_deep():
             "introspection": introspection_service is not None,
             "graph":         graph_service is not None,
         },
-        # ── Tier 1 Foundation ──
+        # �"?�"? Tier 1 Foundation �"?�"?
         "foundation": {
             "long_term_memory": long_term_memory is not None,
             "reasoning_engine": reasoning_engine is not None,
@@ -1693,11 +1772,11 @@ async def health_deep():
             "ltm_episodes":     long_term_memory.get_stats().get("total_episodes", 0) if long_term_memory else 0,
             "active_goals":     len(goal_service.list_goals("active")) if goal_service else 0,
         },
-        # ── Cost State ──
+        # �"?�"? Cost State �"?�"?
         "cost_controls": tracker.get_cost_status(),
-        # ── Thread Manager ──
+        # �"?�"? Thread Manager �"?�"?
         "threading": tm.health_report(),
-        # ── Context Budget ──
+        # �"?�"? Context Budget �"?�"?
         "soul_context_budget_chars": chat_service._SOUL_BUDGET_CHARS if chat_service else 0,
     }
 
@@ -1719,7 +1798,7 @@ async def get_usage_stats():
     return UsageTracker.get().get_stats()
 
 
-# ── Settings ───────────────────────────────────────────────────────
+# �"?�"? Settings �"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?
 @app.get("/settings")
 async def get_settings():
     """Return current user settings + schema (allowed values)."""
@@ -1753,7 +1832,7 @@ async def update_settings(patch: dict):
     return {"settings": updated}
 
 
-# ── Reminders ──────────────────────────────────────────────────────
+# �"?�"? Reminders �"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?
 @app.get("/reminders")
 async def list_reminders():
     """Return all pending reminders sorted by scheduled_at."""
@@ -1797,7 +1876,7 @@ async def check_reminders():
     return reminder_service.pop_fired()
 
 
-# ── Finance Tracker ──────────────────────────────────────────────────────
+# �"?�"? Finance Tracker �"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?
 @app.post("/finance/expenses")
 async def add_expense(body: dict):
     """Add a new expense. Body: {text: str} or {amount: float, category: str, description: str, date: str}"""
@@ -1916,9 +1995,12 @@ async def chat(request: ChatRequest, req: Request):
         device_id, device_name = _get_device_info(req)
         session_id = chat_service.get_or_create_session(request.session_id, device_id, device_name)
         response_text = await asyncio.to_thread(
-            chat_service.process_message, session_id, request.message
+            chat_service.process_message_fast_chat if should_use_fast_conversation(request.message) else chat_service.process_message,
+            session_id,
+            request.message,
+            "",
+            True,
         )
-        await asyncio.to_thread(chat_service.save_chat_session, session_id)
 
         return ChatResponse(response=response_text, session_id=session_id)
 
@@ -1950,7 +2032,6 @@ async def chat_realtime(request: ChatRequest, req: Request):
         response_text = await asyncio.to_thread(
             chat_service.process_realtime_message, session_id, request.message
         )
-        await asyncio.to_thread(chat_service.save_chat_session, session_id)
 
         return ChatResponse(response=response_text, session_id=session_id)
 
@@ -1975,7 +2056,7 @@ def _chat_stream_generator(session_id: str, chunk_iter, is_realtime: bool, tts_e
     """
     yield f"data: {json.dumps({'session_id': session_id, 'chunk': '', 'done': False})}\n\n"
     if is_realtime:
-        yield f"data: {json.dumps({'type': 'activity', 'step': 'searching', 'message': 'Searching the web…'})}\n\n"
+        yield f"data: {json.dumps({'type': 'activity', 'step': 'searching', 'message': 'Searching the web...'})}\n\n"
     buffer = ""
     held = None
     is_first = True
@@ -1999,7 +2080,7 @@ def _chat_stream_generator(session_id: str, chunk_iter, is_realtime: bool, tts_e
     try:
         for chunk in chunk_iter:
             if isinstance(chunk, dict) and "_search_results" in chunk:
-                yield f"data: {json.dumps({'type': 'activity', 'step': 'generating', 'message': 'Generating response…'})}\n\n"
+                yield f"data: {json.dumps({'type': 'activity', 'step': 'generating', 'message': 'Generating response...'})}\n\n"
                 yield f"data: {json.dumps({'search_results': chunk['_search_results']})}\n\n"
                 continue
             if not chunk:
@@ -2063,7 +2144,11 @@ async def chat_stream(request: ChatRequest, req: Request):
     try:
         device_id, device_name = _get_device_info(req)
         session_id = chat_service.get_or_create_session(request.session_id, device_id, device_name)
-        chunk_iter = chat_service.process_message_stream(session_id, request.message)
+        chunk_iter = (
+            chat_service.process_message_stream_fast_chat(session_id, request.message, "", True)
+            if should_use_fast_conversation(request.message)
+            else chat_service.process_message_stream(session_id, request.message, "", False, True)
+        )
         return StreamingResponse(
             _chat_stream_generator(session_id, chunk_iter, is_realtime=False, tts_enabled=request.tts),
             media_type="text/event-stream",
@@ -2136,7 +2221,7 @@ async def claim_legacy_sessions(req: Request):
     """
     One-time migration: move all root-level chat files (no device folder)
     into the calling device's subfolder and tag them with that device.
-    Safe to call multiple times — already-moved files are skipped.
+    Safe to call multiple times �?" already-moved files are skipped.
     """
     device_id, device_name = _get_device_info(req)
     from app.services.chat_service import DEFAULT_DEVICE_ID
@@ -2153,7 +2238,7 @@ async def claim_legacy_sessions(req: Request):
             with open(fp, "r", encoding="utf-8") as f:
                 data = json.load(f)
 
-            # Already has a device assigned → skip
+            # Already has a device assigned �?' skip
             if data.get("device_id") and data.get("device_id") != DEFAULT_DEVICE_ID:
                 skipped += 1
                 continue
@@ -2218,7 +2303,7 @@ async def export_chat_session(session_id: str, fmt: str = "markdown"):
     if not messages:
         raise HTTPException(status_code=404, detail="Session not found")
 
-    lines = [f"# Jarvis Conversation — {session_id}\n"]
+    lines = [f"# Jarvis Conversation - {session_id}\n"]
     for msg in messages:
         role_label = "**You**" if msg.role == "user" else "**Jarvis**"
         lines.append(f"{role_label}: {msg.content}\n")
@@ -2341,11 +2426,11 @@ def _truncate_for_voice(text: str, max_chars: int = 200) -> str:
 
 def _voice_fast_stream_generator(session_id: str, user_request: str):
     """
-    Hardware voice mode path (microphone → STT → this → TTS → speaker).
+    Hardware voice mode path (microphone �?' STT �?' this �?' TTS �?' speaker).
     Used ONLY by the /voice/ws WebSocket endpoint for hands-free operation.
     Intentionally bypasses the full LangGraph agent for sub-second latency.
 
-    DO NOT call this from the /agent/stream HTTP endpoint — that path must
+    DO NOT call this from the /agent/stream HTTP endpoint �?" that path must
     always use the full agent so that automation, tools, and research work.
     """
     async def _generate():
@@ -2473,22 +2558,56 @@ def _agent_stream_generator(
     if is_mobile and device_name and not pc_override_valid:
         # Normal mobile: restrict to browser-openable actions
         effective_request = (
-            f"[DEVICE: {device_name} — mobile browser. "
+            f"[DEVICE: {device_name} - mobile browser. "
             f"For opening websites/URLs/YouTube/apps, use [CLIENT_OPEN:url] "
             f"in your response instead of PowerShell Start-Process.]\n\n{user_request}"
         )
-    # If pc_override_valid on mobile: treat as desktop — no device prefix injected
+    # If pc_override_valid on mobile: treat as desktop �?" no device prefix injected
 
     async def _generate():
         try:
-            # ── Cost control gate ──────────────────────────────────────────
+            # �"?�"? Cost control gate �"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?
+            if should_use_fast_conversation(user_request):
+                yield f"data: {json.dumps({'type': 'metadata', 'mode': 'fast_chat', 'session_id': session_id})}\n\n"
+                response_text = ""
+                for chunk in chat_service.process_message_stream_fast_chat(session_id, user_request):
+                    if not chunk:
+                        continue
+                    response_text += chunk
+                    yield f"data: {json.dumps({'type': 'chunk', 'chunk': chunk})}\n\n"
+
+                if tts and voice_service is not None and response_text:
+                    try:
+                        tts_text = _truncate_for_voice(response_text, max_chars=220)
+                        mp3 = await asyncio.wait_for(voice_service.get_tts_audio(tts_text), timeout=15.0)
+                        if mp3:
+                            audio_b64 = base64.b64encode(mp3).decode("ascii")
+                            yield f"data: {json.dumps({'type': 'audio', 'audio': audio_b64})}\n\n"
+                    except Exception as tts_err:
+                        logger.warning("Inline fast-chat TTS failed: %s", tts_err)
+
+                yield f"data: {json.dumps({'type': 'done', 'done': True, 'session_id': session_id})}\n\n"
+                if long_term_memory and response_text:
+                    try:
+                        messages = chat_service.get_chat_history(session_id)
+                        if messages and len(messages) >= 2:
+                            asyncio.get_event_loop().run_in_executor(
+                                None,
+                                long_term_memory.record_episode,
+                                session_id, messages,
+                                "neutral", device_name or "",
+                            )
+                    except Exception:
+                        pass
+                return
+
             tracker = UsageTracker.get()
             if tracker.is_over_limit():
                 yield f"data: {json.dumps({'type': 'chunk', 'chunk': 'You have reached your daily/monthly spending limit. Adjust your limits in Settings or wait for the next period.'})}\n\n"
                 yield f"data: {json.dumps({'type': 'done', 'done': True, 'session_id': session_id})}\n\n"
                 return
 
-            # ── Chain-of-Thought reasoning (emit thinking steps before agent) ──
+            # �"?�"? Chain-of-Thought reasoning (emit thinking steps before agent) �"?�"?
             reasoning_context = ""
             if reasoning_engine and reasoning_engine.needs_reasoning(user_request):
                 yield f"data: {json.dumps({'type': 'activity', 'step': 'thinking', 'message': 'Thinking through this step by step...'})}\n\n"
@@ -2559,7 +2678,7 @@ def _agent_stream_generator(
             mode = result.get("mode", "respond_only")
             response_text = result.get("response", "")
 
-            # ── Client-side actions (mobile URL opens) ─────────────────────
+            # �"?�"? Client-side actions (mobile URL opens) �"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?
             response_text, client_urls = _extract_client_actions(response_text)
             for url in client_urls:
                 yield f"data: {json.dumps({'type': 'client_action', 'action': 'open_url', 'url': url})}\n\n"
@@ -2760,6 +2879,15 @@ def _require_trusted_desktop_session(request: Request) -> Dict[str, Any]:
     return svc.get_or_create_session(device_id=device_id, device_name=device_name)
 
 
+def _require_existing_trusted_desktop_session(request: Request) -> Dict[str, Any]:
+    svc = _require_desktop_companion()
+    remote_token = _get_remote_control_token(request)
+    session = svc.get_session(remote_token) if remote_token else None
+    if not session:
+        raise HTTPException(status_code=403, detail="Trusted desktop session required")
+    return session
+
+
 async def _authorize_desktop_websocket(websocket: WebSocket) -> Optional[Dict[str, Any]]:
     svc = _require_desktop_companion()
     remote_token = (
@@ -2767,12 +2895,7 @@ async def _authorize_desktop_websocket(websocket: WebSocket) -> Optional[Dict[st
         or websocket.query_params.get("remote_control_token")
         or ""
     ).strip()
-    session = svc.get_session(remote_token) if remote_token else None
-    if session:
-        return session
-    device_id = (websocket.headers.get("X-Device-Id") or "default").strip() or "default"
-    device_name = (websocket.headers.get("X-Device-Name") or "Remote Device").strip() or "Remote Device"
-    return svc.get_or_create_session(device_id=device_id, device_name=device_name)
+    return svc.get_session(remote_token) if remote_token else None
 
 
 @app.post("/desktop/trust/unlock", response_model=DesktopTrustUnlockResponse)
@@ -2832,7 +2955,7 @@ async def desktop_watch_snapshot(
     detail_level: str = "brief",
     include_image: bool = True,
 ):
-    _require_trusted_desktop_session(req)
+    _require_existing_trusted_desktop_session(req)
     snapshot = desktop_companion_service.capture_snapshot(
         screen_service=screen_service,
         vision_service=vision_service,
@@ -2847,7 +2970,7 @@ async def desktop_watch_snapshot(
 async def desktop_agent_execute(request: DesktopAgentExecuteRequest, req: Request):
     if not agent_service or not chat_service:
         raise HTTPException(status_code=503, detail="Agent service not initialized")
-    session = _require_trusted_desktop_session(req)
+    session = _require_existing_trusted_desktop_session(req)
     device_id, device_name = _get_device_info(req)
     chat_session_id = chat_service.get_or_create_session(
         request.session_id,
@@ -3232,10 +3355,10 @@ async def ingest_document(file: UploadFile = File(...), notify_telegram: bool = 
                 chunks = result.get("chunks_added", 0)
                 tables = result.get("tables_extracted", 0)
                 
-                message = f"📄 *Document Ingested*\n\n"
+                message = f"[DOC] *Document Ingested*\n\n"
                 message += f"*{fn}*\n"
-                message += f"• {chunks} chunks indexed\n"
-                message += f"• {tables} tables extracted\n\n"
+                message += f"- {chunks} chunks indexed\n"
+                message += f"- {tables} tables extracted\n\n"
                 message += f"_You can now ask questions about this document in /chat_"
                 
                 try:
@@ -3249,7 +3372,7 @@ async def ingest_document(file: UploadFile = File(...), notify_telegram: bool = 
                 try:
                     from app.services.telegram_service import TelegramService
                     tg = TelegramService()
-                    tg.send_message(f"❌ *Document Ingestion Failed*\n\n{fn}\n\n{error}")
+                    tg.send_message(f"[ERROR] *Document Ingestion Failed*\n\n{fn}\n\n{error}")
                 except:
                     pass
         except Exception as e:
@@ -3370,7 +3493,7 @@ async def summarize_document(slug: str, notify_telegram: bool = True):
                 doc_name = doc.get("display_name", slug)
                 
                 # Format Telegram message
-                message = f"📄 *Document Summary*\n\n"
+                message = f"[DOC] *Document Summary*\n\n"
                 message += f"*{doc_name}*\n\n"
                 message += f"{summary[:4000]}\n\n"
                 message += f"_Use /chat to discuss this document_"
@@ -3573,13 +3696,14 @@ async def _voice_call_handler(websocket: WebSocket, deprecated_alias: bool = Fal
     settings_svc = SettingsService.get()
     settings = BrowserVoiceSettings(
         wake_word=(settings_svc.get_value("wake_word", VOICE_WAKE_WORD) or VOICE_WAKE_WORD).strip().lower(),
-        silence_ms=int(settings_svc.get_value("voice_silence_ms", 1000) or 1000),
+        silence_ms=int(settings_svc.get_value("voice_silence_ms", 700) or 700),
         continuous_mode=bool(settings_svc.get_value("voice_continuous_mode", True)),
     )
 
     session = BrowserVoiceCallSession(
         send_event=websocket.send_json,
         agent_service=agent_service,
+        chat_service=chat_service,
         stt_service=stt_service,
         voice_service=voice_service,
         settings=settings,
@@ -3810,6 +3934,102 @@ async def android_call_websocket(websocket: WebSocket, session_id: str):
         await websocket.close(code=4404)
 
 
+@app.post("/android/companion/session", response_model=Dict[str, Any], tags=["Android Companion"])
+async def create_android_companion_session(request: AndroidCompanionCreateRequest):
+    """Create or refresh a real-call Android companion session."""
+    if not android_companion_service:
+        raise HTTPException(status_code=503, detail="Android companion service not initialized")
+
+    try:
+        return android_companion_service.create_or_update_session(
+            device_id=request.device_id,
+            device_name=request.device_name,
+            call_id=request.call_id,
+            provider=request.provider,
+            direction=request.direction,
+            native_state=request.native_state,
+            caller_number=request.caller_number,
+            caller_label=request.caller_label,
+            capabilities=request.capabilities,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        logger.error("Android companion session creation error: %s", exc, exc_info=True)
+        raise HTTPException(status_code=500, detail="Failed to create Android companion session") from exc
+
+
+@app.get("/android/companion/session/active", response_model=Dict[str, Any], tags=["Android Companion"])
+async def active_android_companion_session(device_id: str, call_id: str = ""):
+    """Return the active companion session for one Android device."""
+    if not android_companion_service:
+        raise HTTPException(status_code=503, detail="Android companion service not initialized")
+
+    try:
+        session = android_companion_service.get_active_session(device_id, call_id)
+        if not session:
+            raise HTTPException(status_code=404, detail="No active Android companion session")
+        return session
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.error("Android companion active session error: %s", exc, exc_info=True)
+        raise HTTPException(status_code=500, detail="Failed to load Android companion session") from exc
+
+
+@app.get("/android/companion/session/{session_id}", response_model=Dict[str, Any], tags=["Android Companion"])
+async def android_companion_status(session_id: str):
+    """Return one Android companion session status."""
+    if not android_companion_service:
+        raise HTTPException(status_code=503, detail="Android companion service not initialized")
+
+    try:
+        return android_companion_service.get_session(session_id)
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except Exception as exc:
+        logger.error("Android companion session status error: %s", exc, exc_info=True)
+        raise HTTPException(status_code=500, detail="Failed to load Android companion session") from exc
+
+
+@app.post("/android/companion/session/{session_id}/end", response_model=Dict[str, Any], tags=["Android Companion"])
+async def end_android_companion_session(session_id: str, request: AndroidCompanionEndRequest):
+    """Finalize a real-call companion session and generate a summary."""
+    if not android_companion_service:
+        raise HTTPException(status_code=503, detail="Android companion service not initialized")
+
+    try:
+        return await android_companion_service.end_session(
+            session_id,
+            final_notes=request.notes,
+            native_state=request.native_state,
+        )
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except Exception as exc:
+        logger.error("Android companion session end error: %s", exc, exc_info=True)
+        raise HTTPException(status_code=500, detail="Failed to end Android companion session") from exc
+
+
+@app.websocket("/android/companion/ws/{session_id}")
+async def android_companion_websocket(websocket: WebSocket, session_id: str):
+    """Android real-call companion websocket transport."""
+    if not android_companion_service:
+        await websocket.accept()
+        await websocket.send_json({"type": "error", "message": "Android companion service not initialized"})
+        await websocket.close(code=1011)
+        return
+
+    try:
+        await android_companion_service.handle_websocket(websocket, session_id)
+    except FileNotFoundError:
+        await websocket.accept()
+        await websocket.send_json({"type": "error", "message": f"Android companion session not found: {session_id}"})
+        await websocket.close(code=4404)
+
+
 
 
 @app.post("/voice/transcribe", tags=["Voice"])
@@ -3850,8 +4070,121 @@ async def voice_speak(payload: VoiceSpeakRequest):
     return Response(content=mp3, media_type="audio/mpeg")
 
 
+def _require_phone_call_service() -> PhoneCallService:
+    if not phone_call_service:
+        raise HTTPException(status_code=503, detail="Phone call service not initialized")
+    if not phone_call_service.is_configured:
+        raise HTTPException(status_code=503, detail="Phone call service is not configured")
+    return phone_call_service
+
+
+async def _parse_twilio_form(request: Request) -> Dict[str, str]:
+    form = await request.form()
+    data: Dict[str, str] = {}
+    for key, value in form.multi_items():
+        data[str(key)] = str(value)
+    return data
+
+
+def _twilio_request_url(request: Request, service: PhoneCallService) -> str:
+    public_url = service.build_public_url(request.url.path)
+    if request.url.query:
+        return f"{public_url}?{request.url.query}"
+    return public_url
+
+
+def _validate_twilio_webhook(request: Request, service: PhoneCallService, form_data: Dict[str, str]) -> None:
+    signature = request.headers.get("X-Twilio-Signature", "")
+    if not service.validate_twilio_signature(_twilio_request_url(request, service), form_data, signature):
+        raise HTTPException(status_code=403, detail="Invalid Twilio signature")
+
+
+@app.post("/phone/twilio/voice/incoming", tags=["Phone Calls"])
+async def phone_twilio_incoming(request: Request):
+    service = _require_phone_call_service()
+    form_data = await _parse_twilio_form(request)
+    _validate_twilio_webhook(request, service, form_data)
+
+    call_sid = form_data.get("CallSid", "").strip()
+    if not call_sid:
+        raise HTTPException(status_code=400, detail="Missing CallSid")
+
+    twiml = await service.start_inbound_call(
+        call_sid=call_sid,
+        from_number=form_data.get("From", ""),
+        to_number=form_data.get("To", ""),
+    )
+    return Response(content=twiml, media_type="application/xml")
+
+
+@app.post("/phone/twilio/voice/record", tags=["Phone Calls"])
+async def phone_twilio_record(request: Request):
+    service = _require_phone_call_service()
+    form_data = await _parse_twilio_form(request)
+    _validate_twilio_webhook(request, service, form_data)
+
+    call_sid = form_data.get("CallSid", "").strip()
+    if not call_sid:
+        raise HTTPException(status_code=400, detail="Missing CallSid")
+
+    twiml = await service.process_recording_turn(
+        call_sid=call_sid,
+        recording_url=form_data.get("RecordingUrl", ""),
+        from_number=form_data.get("From", ""),
+        to_number=form_data.get("To", ""),
+    )
+    return Response(content=twiml, media_type="application/xml")
+
+
+@app.post("/phone/twilio/voice/interrupt", tags=["Phone Calls"])
+async def phone_twilio_interrupt(request: Request):
+    service = _require_phone_call_service()
+    form_data = await _parse_twilio_form(request)
+    _validate_twilio_webhook(request, service, form_data)
+
+    call_sid = form_data.get("CallSid", "").strip()
+    if not call_sid:
+        raise HTTPException(status_code=400, detail="Missing CallSid")
+
+    utterance = (form_data.get("SpeechResult", "") or form_data.get("Digits", "")).strip()
+    twiml = await service.process_interrupt_turn(
+        call_sid=call_sid,
+        speech_result=utterance,
+        from_number=form_data.get("From", ""),
+        to_number=form_data.get("To", ""),
+    )
+    return Response(content=twiml, media_type="application/xml")
+
+
+@app.get("/phone/audio/{audio_id}.mp3", tags=["Phone Calls"])
+async def phone_call_audio(audio_id: str):
+    service = _require_phone_call_service()
+    try:
+        audio_path = service.resolve_audio_path(audio_id)
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    if not audio_path.exists() or not audio_path.is_file():
+        raise HTTPException(status_code=404, detail="Audio not found")
+    return FileResponse(audio_path, media_type="audio/mpeg", filename=f"{audio_id}.mp3")
+
+
+@app.get("/phone/calls", response_model=List[Dict[str, Any]], tags=["Phone Calls"])
+async def phone_call_sessions(limit: int = 25):
+    service = _require_phone_call_service()
+    return service.list_recent_sessions(limit=max(1, min(limit, 100)))
+
+
+@app.get("/phone/calls/{call_sid}", response_model=Dict[str, Any], tags=["Phone Calls"])
+async def phone_call_status(call_sid: str):
+    service = _require_phone_call_service()
+    session = service.get_session(call_sid)
+    if not session:
+        raise HTTPException(status_code=404, detail="Phone call session not found")
+    return session
+
+
 # ============================================================================
-# SOUL ENDPOINTS — See inside Jarvis's mind
+# SOUL ENDPOINTS �?" See inside Jarvis's mind
 # ============================================================================
 
 @app.get("/soul/state", response_model=SoulStateResponse, tags=["Soul"])
@@ -4043,7 +4376,7 @@ async def soul_graph_reset():
     return {"status": "ok", "message": "Knowledge graph reset to empty."}
 
 
-# ── Long-Term Memory endpoints ───────────────────────────────────────────────
+# �"?�"? Long-Term Memory endpoints �"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?
 
 @app.get("/memory/recall", tags=["Memory"])
 async def memory_recall(q: str = "", days: int = 0, limit: int = 5):
@@ -4068,7 +4401,7 @@ async def memory_stats():
     return long_term_memory.get_stats()
 
 
-# ── Chain-of-Thought endpoints ───────────────────────────────────────────────
+# �"?�"? Chain-of-Thought endpoints �"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?
 
 @app.post("/reasoning/analyze", tags=["Reasoning"])
 async def reasoning_analyze(body: dict):
@@ -4081,7 +4414,7 @@ async def reasoning_analyze(body: dict):
     return {"needs_reasoning": needs, "steps": steps}
 
 
-# ── Goal Tracking endpoints ──────────────────────────────────────────────────
+# �"?�"? Goal Tracking endpoints �"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?
 
 @app.get("/goals", tags=["Goals"])
 async def list_goals(status: str = None):
@@ -4178,7 +4511,7 @@ async def get_morning_report_status():
     }
 
 
-# ── Fact Verification endpoints ──────────────────────────────────────────────
+# �"?�"? Fact Verification endpoints �"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?
 
 @app.post("/verify", tags=["FactCheck"])
 async def verify_fact(body: dict):
@@ -4192,7 +4525,7 @@ async def verify_fact(body: dict):
     return fact_checker.quick_check(claim)
 
 
-# ── Cost Controls endpoints ──────────────────────────────────────────────────
+# �"?�"? Cost Controls endpoints �"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?
 
 @app.get("/stats/cost-controls", tags=["Stats"])
 async def get_cost_controls():
@@ -4208,7 +4541,7 @@ async def set_cost_controls(body: dict):
     return UsageTracker.get().get_cost_status()
 
 
-# ── Proactive Service endpoints ──────────────────────────────────────────────
+# �"?�"? Proactive Service endpoints �"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?
 
 @app.get("/soul/proactive/pending", tags=["Soul"])
 async def get_proactive_pending():
@@ -4518,7 +4851,7 @@ async def list_workflows(limit: int = 100, offset: int = 0):
     if not workflow_service:
         raise HTTPException(status_code=503, detail="Workflow service not initialized")
     
-    return workflow_service.list()
+    return workflow_service.list(limit=limit, offset=offset)
 
 
 @app.post("/workflows/from-natural-language", response_model=dict, tags=["Workflows"])
@@ -5347,7 +5680,7 @@ async def browser_agent_cancel(run_id: str):
 
 
 # ------------------------------------------------------------
-# FRONTEND — serve the React SPA from "new frontend/dist"
+# FRONTEND �?" serve the React SPA from "new frontend/dist"
 # (falls back to the old vanilla "frontend/" if React build missing)
 # MUST BE LAST - catch-all routes
 # ------------------------------------------------------------
@@ -5386,3 +5719,4 @@ def run():
 
 if __name__ == "__main__":
     run()
+

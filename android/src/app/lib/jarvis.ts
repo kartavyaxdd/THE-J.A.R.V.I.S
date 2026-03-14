@@ -133,7 +133,11 @@ async function parseResponse<T>(response: Response): Promise<T> {
   return (await response.json()) as T;
 }
 
-async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
+async function request<T>(
+  path: string,
+  init: RequestInit = {},
+  options?: { connectTimeout?: number; readTimeout?: number },
+): Promise<T> {
   const baseUrl = getApiBaseUrl();
   if (!baseUrl) {
     throw new Error(
@@ -160,8 +164,8 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
         method: init.method || "GET",
         headers: Object.fromEntries(headers.entries()),
         data: body,
-        connectTimeout: 15000,
-        readTimeout: 30000,
+        connectTimeout: options?.connectTimeout ?? 15000,
+        readTimeout: options?.readTimeout ?? 30000,
       });
 
       const nativeHeaders = new Headers();
@@ -319,6 +323,35 @@ export interface AndroidCallSessionResponse {
   question: string;
   last_error: string;
   websocket_attached: boolean;
+}
+
+export interface AndroidCompanionSessionResponse {
+  session_id: string;
+  call_id: string;
+  device_id: string;
+  device_name: string;
+  provider: string;
+  direction: string;
+  native_state: string;
+  status: string;
+  caller_number: string;
+  caller_label: string;
+  caller_context: string;
+  capabilities: Record<string, boolean>;
+  transcription_mode: "full" | "partial" | "unavailable" | string;
+  live_transcript: string;
+  transcript_entries: Array<Record<string, unknown>>;
+  live_suggestions: string[];
+  suggestions_status: string;
+  notes_draft: string;
+  summary_text: string;
+  action_items: string[];
+  summary_status: string;
+  connected: boolean;
+  websocket_attached: boolean;
+  created_at: string;
+  updated_at: string;
+  ended_at?: string;
 }
 
 export interface SoulStateResponse {
@@ -549,6 +582,40 @@ export const jarvisApi = {
       method: "POST",
       body: JSON.stringify({}),
     }),
+  createAndroidCompanionSession: (payload: {
+    device_id: string;
+    call_id: string;
+    device_name?: string;
+    provider?: string;
+    direction?: string;
+    native_state?: string;
+    caller_number?: string;
+    caller_label?: string;
+    capabilities?: Record<string, boolean>;
+  }) =>
+    request<AndroidCompanionSessionResponse>("/android/companion/session", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }, { connectTimeout: 2000, readTimeout: 5000 }),
+  activeAndroidCompanionSession: (deviceId: string, callId?: string) =>
+    request<AndroidCompanionSessionResponse>(
+      `/android/companion/session/active?device_id=${encodeURIComponent(deviceId)}${
+        callId ? `&call_id=${encodeURIComponent(callId)}` : ""
+      }`,
+      {},
+      { connectTimeout: 2000, readTimeout: 5000 },
+    ),
+  androidCompanionStatus: (sessionId: string) =>
+    request<AndroidCompanionSessionResponse>(
+      `/android/companion/session/${encodeURIComponent(sessionId)}`,
+      {},
+      { connectTimeout: 2000, readTimeout: 5000 },
+    ),
+  endAndroidCompanionSession: (sessionId: string, notes = "", nativeState = "ended") =>
+    request<AndroidCompanionSessionResponse>(`/android/companion/session/${encodeURIComponent(sessionId)}/end`, {
+      method: "POST",
+      body: JSON.stringify({ notes, native_state: nativeState }),
+    }, { connectTimeout: 2000, readTimeout: 5000 }),
   soulState: () => request<SoulStateResponse>("/soul/state"),
   soulLearnings: () => request<SoulLearningsResponse>("/soul/learnings"),
   workflows: () => request<{ total: number; workflows: WorkflowRecord[] }>("/workflows"),

@@ -95,7 +95,7 @@ class WorkflowExecution(BaseModel):
     """Record of a single workflow execution."""
     id: str = Field(default_factory=lambda: f"wexec_{datetime.now(timezone.utc).timestamp()}")
     workflow_id: str
-    status: Literal["pending", "running", "completed", "failed", "cancelled"] = "pending"
+    status: Literal["pending", "running", "completed", "failed", "cancelled", "timeout"] = "pending"
     
     started_at: Optional[str] = None
     finished_at: Optional[str] = None
@@ -163,3 +163,4 @@ class WorkflowExecutionListResponse(BaseModel):
     """List of workflow executions."""
     total: int
     executions: List[WorkflowExecution]
+

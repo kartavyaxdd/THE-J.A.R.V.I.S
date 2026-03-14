@@ -6,6 +6,8 @@ import asyncio
 import time
 import re
 import uuid
+import ast
+import shutil
 from typing import Dict, List, Optional, Any, Callable, Set
 from collections import deque
 from pathlib import Path
@@ -364,10 +366,10 @@ class WorkflowStore:
         workflow = self.get_workflow(workflow_id)
         if not workflow:
             return False
-        
+
         # Sanitize input data
         data = InputSanitizer.sanitize_dict(data)
-        
+
         # Validate and update fields
         allowed_fields = {'name', 'description', 'enabled', 'steps', 'variables', 'tags', 'timeout_seconds'}
         for key, value in data.items():
@@ -376,7 +378,20 @@ class WorkflowStore:
                     setattr(workflow, key, value)
                 except Exception as e:
                     logger.warning(f"Failed to set {key}: {e}")
-        
+
+        # Rehydrate mutated object through the model to coerce nested step payloads.
+        try:
+            workflow = Workflow(**workflow.dict())
+        except Exception as e:
+            logger.warning(f"Rejected invalid workflow update payload: {e}")
+            return False
+
+        # Re-validate full workflow after mutation to avoid persisting invalid updates.
+        is_valid, error = WorkflowValidator.validate_workflow(workflow)
+        if not is_valid:
+            logger.warning(f"Rejected invalid workflow update: {error}")
+            return False
+
         workflow.updated_at = datetime.now(timezone.utc).isoformat()
         return self.add_or_update(workflow)
     
@@ -968,12 +983,87 @@ class RobustWorkflowExecutor:
         if not isinstance(expr, str) or not expr.strip():
             return True
         resolved_expr = self._resolve_vars(expr, context)
+
         value = str(resolved_expr).strip().lower()
         if value in ("true", "1", "yes", "on"):
             return True
         if value in ("false", "0", "no", "off", "none", "null", ""):
             return False
-        return bool(resolved_expr)
+
+        try:
+            tree = ast.parse(str(resolved_expr), mode="eval")
+
+            def _eval(node: ast.AST) -> Any:
+                if isinstance(node, ast.Expression):
+                    return _eval(node.body)
+                if isinstance(node, ast.Constant):
+                    return node.value
+                if isinstance(node, ast.Name):
+                    literals = {"true": True, "false": False, "none": None}
+                    key = node.id.lower()
+                    if key in literals:
+                        return literals[key]
+                    raise ValueError(f"Unsupported name: {node.id}")
+                if isinstance(node, ast.BoolOp):
+                    if isinstance(node.op, ast.And):
+                        return all(bool(_eval(v)) for v in node.values)
+                    if isinstance(node.op, ast.Or):
+                        return any(bool(_eval(v)) for v in node.values)
+                    raise ValueError("Unsupported boolean operator")
+                if isinstance(node, ast.UnaryOp):
+                    operand = _eval(node.operand)
+                    if isinstance(node.op, ast.Not):
+                        return not bool(operand)
+                    if isinstance(node.op, ast.USub):
+                        return -operand
+                    if isinstance(node.op, ast.UAdd):
+                        return +operand
+                    raise ValueError("Unsupported unary operator")
+                if isinstance(node, ast.BinOp):
+                    left = _eval(node.left)
+                    right = _eval(node.right)
+                    if isinstance(node.op, ast.Add):
+                        return left + right
+                    if isinstance(node.op, ast.Sub):
+                        return left - right
+                    if isinstance(node.op, ast.Mult):
+                        return left * right
+                    if isinstance(node.op, ast.Div):
+                        return left / right
+                    if isinstance(node.op, ast.Mod):
+                        return left % right
+                    raise ValueError("Unsupported binary operator")
+                if isinstance(node, ast.Compare):
+                    left = _eval(node.left)
+                    for op, comparator in zip(node.ops, node.comparators):
+                        right = _eval(comparator)
+                        if isinstance(op, ast.Eq):
+                            ok = left == right
+                        elif isinstance(op, ast.NotEq):
+                            ok = left != right
+                        elif isinstance(op, ast.Lt):
+                            ok = left < right
+                        elif isinstance(op, ast.LtE):
+                            ok = left <= right
+                        elif isinstance(op, ast.Gt):
+                            ok = left > right
+                        elif isinstance(op, ast.GtE):
+                            ok = left >= right
+                        elif isinstance(op, ast.In):
+                            ok = left in right
+                        elif isinstance(op, ast.NotIn):
+                            ok = left not in right
+                        else:
+                            raise ValueError("Unsupported comparison operator")
+                        if not ok:
+                            return False
+                        left = right
+                    return True
+                raise ValueError(f"Unsupported expression node: {type(node).__name__}")
+
+            return bool(_eval(tree))
+        except Exception:
+            return bool(resolved_expr)
 
     def _determine_next_targets(self, step: WorkflowStep, step_result: StepResult) -> List[str]:
         default_next = list(step.next_steps or [])
@@ -1111,11 +1201,15 @@ class WorkflowService:
         workflow_id = re.sub(r'[^\w\-_.]', '', workflow_id)
         return self.store.get_workflow(workflow_id)
     
-    def list(self) -> dict:
-        """List all workflows."""
+    def list(self, limit: int = 100, offset: int = 0) -> dict:
+        """List workflows with pagination."""
         try:
             workflows = self.store.load_workflows()
-            return {"total": len(workflows), "workflows": workflows}
+            total = len(workflows)
+            safe_offset = max(0, int(offset or 0))
+            safe_limit = min(max(1, int(limit or 100)), 500)
+            sliced = workflows[safe_offset:safe_offset + safe_limit]
+            return {"total": total, "workflows": sliced}
         except Exception as e:
             logger.error(f"Failed to list workflows: {e}")
             return {"total": 0, "workflows": []}
@@ -1251,6 +1345,9 @@ class WorkflowService:
             "active_executions": self.executor.get_active_count(),
             "timestamp": datetime.now(timezone.utc).isoformat()
         }
+
+
+
 
 
 

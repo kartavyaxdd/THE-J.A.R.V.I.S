@@ -21,6 +21,7 @@ from typing import Any, Awaitable, Callable, Optional
 import numpy as np
 
 from config import VOICE_SAMPLE_RATE, VOICE_WAKE_WORD
+from app.services.conversation_routing import should_use_full_agent
 from app.services.vad_service import VADService, VADEvent
 
 logger = logging.getLogger("J.A.R.V.I.S")
@@ -32,7 +33,7 @@ SendEvent = Callable[[dict], Awaitable[None]]
 @dataclass
 class BrowserVoiceSettings:
     wake_word: str = VOICE_WAKE_WORD
-    silence_ms: int = 1000
+    silence_ms: int = 700
     continuous_mode: bool = True
 
 
@@ -75,6 +76,7 @@ class BrowserVoiceCallSession:
         send_event: SendEvent,
         *,
         agent_service: Any,
+        chat_service: Any,
         stt_service: Any,
         voice_service: Any,
         settings: BrowserVoiceSettings,
@@ -82,6 +84,7 @@ class BrowserVoiceCallSession:
     ):
         self._send_event_raw = send_event
         self._agent = agent_service
+        self._chat = chat_service
         self._stt = stt_service
         self._voice = voice_service
         self._settings = settings
@@ -305,24 +308,38 @@ class BrowserVoiceCallSession:
             await self.interrupt()
             return
 
+        use_full_agent = should_use_full_agent(final_text)
         try:
-            result = await asyncio.wait_for(
-                asyncio.to_thread(
-                    self._agent.execute,
-                    session_id=self._session_id,
-                    user_request=final_text,
-                    approved=True,
-                    notify_on_complete=False,
-                ),
-                timeout=30.0,
-            )
-            response_text = (result or {}).get("response", "") or "I couldn't process that."
+            if use_full_agent:
+                await self._set_state("using_full_jarvis")
+                result = await asyncio.wait_for(
+                    asyncio.to_thread(
+                        self._agent.execute,
+                        session_id=self._session_id,
+                        user_request=final_text,
+                        approved=True,
+                        notify_on_complete=False,
+                    ),
+                    timeout=30.0,
+                )
+                response_text = (result or {}).get("response", "") or "I couldn't process that."
+            else:
+                await self._set_state("thinking_fast")
+                response_text = await asyncio.wait_for(
+                    asyncio.to_thread(
+                        self._chat.process_message_fast_chat,
+                        self._session_id,
+                        final_text,
+                    ),
+                    timeout=12.0,
+                )
+                response_text = response_text or "I couldn't process that."
         except asyncio.TimeoutError:
             response_text = "I took too long to process that. Please try again."
-            await self._send_event({"type": "error", "message": "Agent processing timeout"})
+            await self._send_event({"type": "error", "message": "Conversation processing timeout"})
         except Exception as e:
             response_text = "I encountered an error while processing your request."
-            await self._send_event({"type": "error", "message": f"Agent processing failed: {e}"})
+            await self._send_event({"type": "error", "message": f"Conversation processing failed: {e}"})
 
         await self._send_event({"type": "response_text", "text": response_text})
         await self._speak_response(response_text)
