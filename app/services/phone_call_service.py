@@ -57,6 +57,7 @@ class PhoneCallService:
         stt_service: Any,
         voice_service: Any,
         osint_service: PhoneOSINTService,
+        social_memory_service: Any = None,
         public_base_url: str = PUBLIC_BASE_URL,
         twilio_auth_token: str = TWILIO_AUTH_TOKEN,
         twilio_account_sid: str = TWILIO_ACCOUNT_SID,
@@ -66,6 +67,7 @@ class PhoneCallService:
         self._stt_service = stt_service
         self._voice_service = voice_service
         self._osint_service = osint_service
+        self._social_memory_service = social_memory_service
         self._public_base_url = (public_base_url or "").strip().rstrip("/")
         self._twilio_auth_token = (twilio_auth_token or "").strip()
         self._twilio_account_sid = (twilio_account_sid or "").strip()
@@ -286,6 +288,7 @@ class PhoneCallService:
                 last_audio_id=audio_id,
                 turn_count=int(session.get("turn_count", 0)) + 1,
             )
+            self._record_social_turn(call_sid, user_text, response_text, caller_profile)
             return self.build_followup_twiml(audio_id)
         except Exception as exc:
             logger.warning("Phone TTS rendering failed for %s: %s", call_sid, exc)
@@ -296,7 +299,24 @@ class PhoneCallService:
                 last_audio_id="",
                 turn_count=int(session.get("turn_count", 0)) + 1,
             )
+            self._record_social_turn(call_sid, user_text, response_text, caller_profile)
             return self.build_followup_say_twiml(response_text)
+
+    def _record_social_turn(self, call_sid: str, user_text: str, response_text: str, caller_profile: Dict[str, Any]) -> None:
+        if not self._social_memory_service:
+            return
+        session = self.get_session(call_sid) or {}
+        self._social_memory_service.record_call_summary(
+            source="phone_call",
+            session_id=str(session.get("session_id") or f"phone_{call_sid}"),
+            caller_label=str(caller_profile.get("caller_name") or ""),
+            caller_number=str(session.get("from_number") or ""),
+            transcript_or_summary=f"Caller: {user_text}\nJarvis: {response_text}",
+            notes="",
+            action_items=[],
+            metadata={"call_sid": call_sid, "line_type": caller_profile.get("line_type") or ""},
+            background=True,
+        )
 
     def build_followup_twiml(self, audio_id: str) -> str:
         audio_url = self.build_public_url(f"/phone/audio/{audio_id}.mp3")

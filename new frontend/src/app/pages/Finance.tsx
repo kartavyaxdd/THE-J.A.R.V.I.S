@@ -128,24 +128,25 @@ export function Finance() {
   const budgetPercent = totalBudget > 0 ? (totalSpent / totalBudget) * 100 : 0;
 
   return (
-    <div className="p-6 space-y-6 overflow-auto h-full">
-      <div className="flex items-center justify-between">
+    <div className="jarvis-page h-full overflow-auto">
+      <div className="jarvis-page-header">
         <div className="flex items-center gap-3">
-          <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-emerald-500 to-teal-600 flex items-center justify-center">
+          <div className="flex h-11 w-11 items-center justify-center rounded-[1.1rem] border shadow-[var(--app-shadow-sm)]" style={{ borderColor: "color-mix(in srgb, #10b981 18%, var(--app-border))", background: "color-mix(in srgb, #10b981 14%, var(--app-surface-strong))" }}>
             <Wallet className="w-5 h-5 text-white" />
           </div>
           <div>
-            <h1 className="text-xl font-semibold">Finance Tracker</h1>
-            <p className="text-sm text-white/40">Track expenses and budgets</p>
+            <p className="jarvis-page-kicker">Money</p>
+            <h1 className="jarvis-page-title">Finance Tracker</h1>
+            <p className="jarvis-page-subtitle">Track expenses, budget pressure, and spending patterns without the dashboard noise.</p>
           </div>
         </div>
         <div className="flex items-center gap-2">
-          <Calendar className="w-4 h-4 text-white/30" />
+          <Calendar className="w-4 h-4 text-[color:var(--app-text-faint)]" />
           <input
             type="month"
             value={month}
             onChange={(e) => setMonth(e.target.value)}
-            className="bg-white/[0.04] border border-white/[0.06] rounded-lg px-3 py-1.5 text-sm text-white/70 focus:outline-none focus:border-emerald-500/50"
+            className="jarvis-input rounded-full px-3 py-2 text-sm"
           />
         </div>
       </div>
@@ -162,10 +163,11 @@ export function Finance() {
             {alerts.map((alert, i) => (
               <div
                 key={i}
-                className="flex items-center gap-3 p-3 rounded-xl bg-amber-500/10 border border-amber-500/20"
+                className="flex items-center gap-3 rounded-[1.15rem] border p-3"
+                style={{ background: "color-mix(in srgb, var(--app-warning) 12%, var(--app-surface-strong))", borderColor: "color-mix(in srgb, var(--app-warning) 24%, var(--app-border))" }}
               >
                 <AlertTriangle className="w-4 h-4 text-amber-400 flex-shrink-0" />
-                <span className="text-sm text-amber-200">{alert.message}</span>
+                <span className="text-sm" style={{ color: "var(--app-warning)" }}>{alert.message}</span>
               </div>
             ))}
           </motion.div>
@@ -177,19 +179,19 @@ export function Finance() {
         <GlassCard className="p-4">
           <div className="flex items-center gap-2 mb-2">
             <ArrowUpRight className="w-4 h-4 text-emerald-400" />
-            <span className="text-xs text-white/40 uppercase tracking-wider">This Month</span>
+            <span className="text-xs uppercase tracking-wider text-[color:var(--app-text-faint)]">This Month</span>
           </div>
           <p className="text-2xl font-semibold">{formatCurrency(totalSpent)}</p>
-          <p className="text-xs text-white/30 mt-1">{expenses.length} expenses</p>
+          <p className="mt-1 text-xs text-[color:var(--app-text-soft)]">{expenses.length} expenses</p>
         </GlassCard>
 
         <GlassCard className="p-4">
           <div className="flex items-center gap-2 mb-2">
             <Target className="w-4 h-4 text-blue-400" />
-            <span className="text-xs text-white/40 uppercase tracking-wider">Total Budget</span>
+            <span className="text-xs uppercase tracking-wider text-[color:var(--app-text-faint)]">Total Budget</span>
           </div>
           <p className="text-2xl font-semibold">{formatCurrency(totalBudget)}</p>
-          <p className="text-xs text-white/30 mt-1">{budgets.length} categories</p>
+          <p className="mt-1 text-xs text-[color:var(--app-text-soft)]">{budgets.length} categories</p>
         </GlassCard>
 
         <GlassCard className="p-4">
@@ -201,10 +203,10 @@ export function Finance() {
             ) : (
               <TrendingDown className="w-4 h-4 text-emerald-400" />
             )}
-            <span className="text-xs text-white/40 uppercase tracking-wider">Budget Used</span>
+            <span className="text-xs uppercase tracking-wider text-[color:var(--app-text-faint)]">Budget Used</span>
           </div>
           <p className="text-2xl font-semibold">{budgetPercent.toFixed(0)}%</p>
-          <div className="mt-2 h-1.5 bg-white/[0.06] rounded-full overflow-hidden">
+          <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-[color:var(--app-surface-quiet)]">
             <div
               className={`h-full rounded-full transition-all ${
                 budgetPercent > 80 ? "bg-amber-500" : budgetPercent > 50 ? "bg-yellow-500" : "bg-emerald-500"
@@ -221,7 +223,7 @@ export function Finance() {
           <div className="flex items-center justify-between mb-4">
             <div className="flex items-center gap-2">
               <Plus className="w-4 h-4 text-emerald-400" />
-              <span className="text-sm font-medium">Add Expense</span>
+              <span className="text-sm font-medium text-[color:var(--app-text)]">Add Expense</span>
             </div>
           </div>
           <div className="flex gap-2">
@@ -231,16 +233,16 @@ export function Finance() {
               onChange={(e) => setExpenseInput(e.target.value)}
               onKeyDown={(e) => e.key === "Enter" && handleAddExpense()}
               placeholder='e.g., "spent $50 on groceries yesterday"'
-              className="flex-1 bg-white/[0.04] border border-white/[0.06] rounded-lg px-3 py-2 text-sm text-white placeholder:text-white/20 focus:outline-none focus:border-emerald-500/50"
+              className="jarvis-input flex-1 rounded-[1rem] px-3 py-2 text-sm"
             />
             <button
               onClick={handleAddExpense}
-              className="px-4 py-2 bg-emerald-500 hover:bg-emerald-600 rounded-lg text-sm font-medium transition-colors"
+              className="jarvis-button-primary rounded-[1rem] px-4 py-2 text-sm"
             >
               Add
             </button>
           </div>
-          <p className="text-xs text-white/30 mt-2">Natural language parsing supported</p>
+          <p className="mt-2 text-xs text-[color:var(--app-text-soft)]">Natural language parsing supported</p>
 
           <div className="mt-4 space-y-2 max-h-48 overflow-auto">
             {expenses.slice(0, 10).map((expense) => (

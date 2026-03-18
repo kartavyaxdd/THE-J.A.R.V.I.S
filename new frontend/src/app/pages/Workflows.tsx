@@ -108,15 +108,15 @@ function WorkflowCard({ workflow, onExecute, onEdit, onDelete, onViewExecutions,
                 }`}>
                   <Zap className={`w-5 h-5 ${workflow.enabled ? "text-[#7C6AEF]" : "text-gray-500"}`} />
                 </div>
-                <div>
-                  <div className="flex items-center gap-2">
-                    {statusIcon}
-                    <h3 className="text-base font-medium text-white">{workflow.name}</h3>
+                  <div>
+                    <div className="flex items-center gap-2">
+                      {statusIcon}
+                      <h3 className="text-base font-medium text-[color:var(--app-text)]">{workflow.name}</h3>
+                    </div>
+                    {workflow.description && (
+                      <p className="mt-1 text-xs text-[color:var(--app-text-soft)]">{workflow.description}</p>
+                    )}
                   </div>
-                  {workflow.description && (
-                    <p className="text-xs text-white/50 mt-1">{workflow.description}</p>
-                  )}
-                </div>
               </div>
               
               <div className="flex items-center gap-6 mt-4">
@@ -124,13 +124,13 @@ function WorkflowCard({ workflow, onExecute, onEdit, onDelete, onViewExecutions,
                   <div className="px-2 py-1 rounded-md bg-white/[0.03] border border-white/[0.06]">
                     <span className="text-xs text-white/60 font-medium">{workflow.steps.length}</span>
                   </div>
-                  <span className="text-xs text-white/40">steps</span>
+                    <span className="text-xs text-[color:var(--app-text-soft)]">steps</span>
                 </div>
                 <div className="flex items-center gap-2">
                   <div className="px-2 py-1 rounded-md bg-white/[0.03] border border-white/[0.06]">
                     <span className="text-xs text-white/60 font-medium">{workflow.execution_count}</span>
                   </div>
-                  <span className="text-xs text-white/40">runs</span>
+                    <span className="text-xs text-[color:var(--app-text-soft)]">runs</span>
                 </div>
                 <div className="flex items-center gap-2">
                   <div className={`px-2 py-1 rounded-md border ${
@@ -144,14 +144,14 @@ function WorkflowCard({ workflow, onExecute, onEdit, onDelete, onViewExecutions,
                       "text-red-400"
                     }`}>{successRate}%</span>
                   </div>
-                  <span className="text-xs text-white/40">success</span>
+                  <span className="text-xs text-[color:var(--app-text-soft)]">success</span>
                 </div>
                 {workflow.last_executed && (
                   <div className="flex items-center gap-2">
-                    <Clock className="w-3 h-3 text-white/40" />
-                    <span className="text-xs text-white/40">
-                      {new Date(workflow.last_executed).toLocaleDateString()}
-                    </span>
+                      <Clock className="w-3 h-3 text-[color:var(--app-text-faint)]" />
+                      <span className="text-xs text-[color:var(--app-text-soft)]">
+                        {new Date(workflow.last_executed).toLocaleDateString()}
+                      </span>
                   </div>
                 )}
               </div>
@@ -201,10 +201,7 @@ function WorkflowCard({ workflow, onExecute, onEdit, onDelete, onViewExecutions,
                 <Edit className="w-4 h-4" />
               </button>
               <div className="relative">
-                <button
-                  onClick={() => setMenuOpen(!menuOpen)}
-                  className="p-2 rounded-lg hover:bg-white/[0.06] text-white/60 transition-colors"
-                >
+                <button onClick={() => setMenuOpen(!menuOpen)} className="jarvis-icon-button rounded-lg p-2 text-[color:var(--app-text-soft)]">
                   <MoreVertical className="w-4 h-4" />
                 </button>
                 <AnimatePresence>
@@ -213,7 +210,8 @@ function WorkflowCard({ workflow, onExecute, onEdit, onDelete, onViewExecutions,
                       initial={{ opacity: 0, scale: 0.95 }}
                       animate={{ opacity: 1, scale: 1 }}
                       exit={{ opacity: 0, scale: 0.95 }}
-                      className="absolute right-0 top-full mt-1 w-36 bg-[#0A0A0F] border border-white/[0.06] rounded-lg shadow-xl overflow-hidden z-50"
+                      className="absolute right-0 top-full z-50 mt-1 w-36 overflow-hidden rounded-[1rem] border shadow-[var(--app-shadow-md)]"
+                      style={{ background: "var(--app-surface-strong)", borderColor: "var(--app-border)" }}
                     >
                       <button
                         onClick={() => {
@@ -448,32 +446,31 @@ export function Workflows() {
   const successRate = totalRuns > 0 ? Math.round(((totalRuns - totalErrors) / totalRuns) * 100) : 100;
 
   return (
-    <div className="p-6 max-w-6xl mx-auto">
-      <div className="flex items-center justify-between mb-6">
+    <div className="jarvis-page mx-auto max-w-6xl">
+      <div className="jarvis-page-header mb-6">
         <div>
-          <h1 className="text-xl font-semibold text-white">Workflows</h1>
-          <p className="text-sm text-white/50 mt-1">
-            Automate multi-step tasks with sequential workflows
-          </p>
+          <p className="jarvis-page-kicker">Automation</p>
+          <h1 className="jarvis-page-title">Workflows</h1>
+          <p className="jarvis-page-subtitle">Automate multi-step tasks with a cleaner, calmer control surface.</p>
         </div>
         <div className="flex items-center gap-2">
           <button
             onClick={() => navigate("/workflows/builder")}
-            className="flex items-center gap-2 px-4 py-2 bg-gradient-to-r from-cyan-500 to-cyan-600 hover:from-cyan-600 hover:to-cyan-700 text-black text-sm rounded-lg transition-all shadow-lg shadow-cyan-500/20"
+            className="jarvis-button-secondary rounded-[1rem] px-4 py-2 text-sm"
           >
             <LayoutGrid className="w-4 h-4" />
             Visual Builder
           </button>
           <button
             onClick={() => setShowNLDialog(true)}
-            className="flex items-center gap-2 px-4 py-2 bg-gradient-to-r from-[#7C6AEF] to-[#6B5AE8] hover:from-[#6B5AE8] hover:to-[#5A4BD8] text-white text-sm rounded-lg transition-all shadow-lg shadow-[#7C6AEF]/20"
+            className="jarvis-button-primary rounded-[1rem] px-4 py-2 text-sm"
           >
             <Sparkles className="w-4 h-4" />
             AI Create
           </button>
           <button
             onClick={openNewForm}
-            className="flex items-center gap-2 px-4 py-2 bg-white/[0.06] hover:bg-white/[0.1] text-white/80 text-sm rounded-lg transition-colors border border-white/[0.06]"
+            className="jarvis-button-ghost rounded-[1rem] px-4 py-2 text-sm"
           >
             <Plus className="w-4 h-4" />
             New Workflow

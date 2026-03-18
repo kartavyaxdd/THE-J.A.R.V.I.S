@@ -48,6 +48,9 @@ class ChatService:
         context_awareness_service: Optional[ContextAwarenessService] = None,
         introspection_service: Optional[IntrospectionService] = None,
         graph_service: Optional[GraphService] = None,
+        person_intelligence_service=None,
+        social_memory_service=None,
+        social_assistant_service=None,
     ):
         self.groq_service = groq_service
         self.gemini_service = gemini_service
@@ -62,6 +65,9 @@ class ChatService:
         self._context = context_awareness_service
         self._introspection = introspection_service
         self._graph = graph_service
+        self._person_intelligence = person_intelligence_service
+        self._social_memory = social_memory_service
+        self._social_assistant = social_assistant_service
         # Tier 1 Foundation services (set after init via properties)
         self._ltm = None      # LongTermMemory
         self._goals = None    # GoalService
@@ -323,6 +329,17 @@ class ChatService:
             except Exception as e:
                 logger.debug("Chrono context injection failed: %s", e)
 
+        if self._social_assistant and budget > 200 and query:
+            try:
+                person_context = (self._social_assistant.build_person_context(query) or "").strip()
+                if person_context:
+                    if len(person_context) > budget:
+                        person_context = person_context[:budget]
+                    parts.append(person_context)
+                    budget -= len(person_context)
+            except Exception as e:
+                logger.debug("Social context injection failed: %s", e)
+
         result = "\n".join(parts)
         if len(result) > self._SOUL_BUDGET_CHARS:
             result = result[:self._SOUL_BUDGET_CHARS]
@@ -332,7 +349,7 @@ class ChatService:
     # SOUL TRIGGERS — update all soul services after each interaction
     # ──────────────────────────────────────────────────────────────────────
 
-    def _trigger_soul_updates(self, user_message: str, assistant_response: str, background: bool = False) -> Dict:
+    def _trigger_soul_updates(self, session_id: str, user_message: str, assistant_response: str, background: bool = False) -> Dict:
         """
         After each interaction, update all soul services **in parallel**.
         Mood is fetched first (others may depend on it), then the rest fan out.
@@ -362,6 +379,15 @@ class ChatService:
                 tasks.append(lambda: self._introspection.tick())
             if self._graph and SOUL_LEARNING_ENABLED:
                 tasks.append(lambda: self._graph.extract_and_add_triples(user_message))
+            if self._social_memory:
+                tasks.append(
+                    lambda: self._social_memory.record_chat_turn(
+                        session_id=session_id,
+                        user_message=user_message,
+                        assistant_response=assistant_response,
+                        background=False,
+                    )
+                )
 
             if tasks:
                 tm.run_parallel(tasks, timeout=10.0, pool="io")
@@ -497,7 +523,7 @@ class ChatService:
         self._schedule_chat_session_save(session_id)
 
         # Run soul updates in background so the response returns faster
-        self._trigger_soul_updates(user_message, response, background=True)
+        self._trigger_soul_updates(session_id, user_message, response, background=True)
 
         return response
 
@@ -518,6 +544,10 @@ class ChatService:
                 personality_context = (self._personality.get_personality_context() or "").strip()
                 if personality_context:
                     parts.append(personality_context[:360])
+            if self._social_assistant:
+                person_context = (self._social_assistant.build_person_context(user_message) or "").strip()
+                if person_context:
+                    parts.append(person_context[:420])
         except Exception as e:
             logger.debug("Fast chat context build failed: %s", e)
 
@@ -588,7 +618,7 @@ class ChatService:
 
         self.add_message(session_id, "assistant", response)
         self._schedule_chat_session_save(session_id)
-        self._trigger_soul_updates(user_message, response, background=True)
+        self._trigger_soul_updates(session_id, user_message, response, background=True)
         return response
 
     def process_message_fast(self, session_id: str, user_message: str) -> str:
@@ -616,7 +646,7 @@ class ChatService:
         self._schedule_chat_session_save(session_id)
 
         # Run soul updates in background so the response returns faster
-        self._trigger_soul_updates(user_message, response, background=True)
+        self._trigger_soul_updates(session_id, user_message, response, background=True)
 
         return response
 
@@ -652,7 +682,7 @@ class ChatService:
             soul_context = f"Current time: {get_time_information()}.\nReply in 1 short sentence."
         else:
             # Use optimized async soul context building
-            soul_context = self._build_soul_context()
+            soul_context = self._build_soul_context(query=user_message)
         if additional_context:
             soul_context += f"\n\n[ADVANCED REASONING]\n{additional_context}"
 
@@ -704,7 +734,7 @@ class ChatService:
                        chunk_count, len(final_response), response_time)
             
             # Run soul updates in background
-            self._trigger_soul_updates(user_message, final_response, background=True)
+            self._trigger_soul_updates(session_id, user_message, final_response, background=True)
             
         except Exception as e:
             logger.error("[STREAM] Failed: %s", e)
@@ -772,7 +802,7 @@ class ChatService:
                 len(final_response),
                 response_time,
             )
-            self._trigger_soul_updates(user_message, final_response, background=True)
+            self._trigger_soul_updates(session_id, user_message, final_response, background=True)
         except Exception as e:
             logger.error("[FAST-CHAT-STREAM] Failed: %s", e)
             yield f"Error: {str(e)}"
@@ -802,7 +832,7 @@ class ChatService:
             final_response = self.sessions[session_id][-1].content
             logger.info("[REALTIME-STREAM] Completed | Chunks: %d | Response length: %d chars", chunk_count, len(final_response))
             self._schedule_chat_session_save(session_id)
-            self._trigger_soul_updates(user_message, final_response, background=True)
+            self._trigger_soul_updates(session_id, user_message, final_response, background=True)
 
     def save_chat_session(self, session_id: str):
         if session_id not in self.sessions or not self.sessions[session_id]:

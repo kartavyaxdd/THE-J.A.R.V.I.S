@@ -12,7 +12,6 @@ import {
   Globe,
   MessageCircle,
   Sparkles,
-  Layers,
   Search as SearchIcon,
   Code,
   Clock,
@@ -165,14 +164,28 @@ function MessageBubble({ message }: { message: ChatMessage }) {
         } else {
           inCodeBlock = false;
           elements.push(
-            <div key={`code-${li}`} className="my-2 rounded-xl overflow-hidden border border-white/[0.06]">
+            <div
+              key={`code-${li}`}
+              className="my-3 overflow-hidden rounded-[1.05rem] border shadow-[var(--app-shadow-sm)]"
+              style={{
+                borderColor: "var(--app-border)",
+                background: "color-mix(in srgb, var(--app-surface-inverse) 5%, var(--app-surface-strong))",
+              }}
+            >
               {codeLang && (
-                <div className="px-3 py-1.5 bg-white/[0.03] border-b border-white/[0.04] text-[9px] text-white/20 font-mono uppercase tracking-wider">
+                <div
+                  className="border-b px-3 py-1.5 text-[9px] font-mono uppercase tracking-[0.24em]"
+                  style={{
+                    borderColor: "var(--app-border)",
+                    color: "var(--app-text-faint)",
+                    background: "color-mix(in srgb, var(--app-surface) 72%, transparent)",
+                  }}
+                >
                   {codeLang}
                 </div>
               )}
-              <pre className="p-3 bg-white/[0.015] overflow-x-auto">
-                <code className="text-[11px] text-[#00D4FF]/70 font-mono leading-relaxed">
+              <pre className="overflow-x-auto p-3">
+                <code className="text-[11px] font-mono leading-relaxed" style={{ color: "var(--app-accent-strong)" }}>
                   {codeLines.join("\n")}
                 </code>
               </pre>
@@ -189,13 +202,35 @@ function MessageBubble({ message }: { message: ChatMessage }) {
       if (boldParts.length > 1) {
         formatted = boldParts.map((part, pi) =>
           pi % 2 === 1 ? (
-            <span key={pi} className="text-white/80" style={{ fontWeight: 600 }}>{part}</span>
+            <span key={pi} className="font-semibold text-[color:var(--app-text)]">{part}</span>
           ) : (
             <span key={pi}>{formatInlineCode(part)}</span>
           )
         );
       } else {
         formatted = formatInlineCode(line);
+      }
+
+      if (line.match(/^[-*]\s/)) {
+        const listText = line.replace(/^[-*]\s/, "");
+        const listParts = listText.split(/\*\*(.*?)\*\*/g);
+        const listFormatted =
+          listParts.length > 1
+            ? listParts.map((part, pi) =>
+                pi % 2 === 1 ? (
+                  <span key={pi} className="font-semibold text-[color:var(--app-text)]">{part}</span>
+                ) : (
+                  <span key={pi}>{formatInlineCode(part)}</span>
+                ),
+              )
+            : formatInlineCode(listText);
+        elements.push(
+          <div key={`li-${li}`} className="flex items-start gap-2 pl-1">
+            <span className="mt-0.5 text-[color:var(--app-accent)]">•</span>
+            <span>{listFormatted}</span>
+          </div>
+        );
+        return;
       }
 
       if (line.match(/^[-*]\s/)) {
@@ -213,7 +248,7 @@ function MessageBubble({ message }: { message: ChatMessage }) {
         const rp = rest.split(/\*\*(.*?)\*\*/g);
         const rf = rp.length > 1
           ? rp.map((part, pi) =>
-            pi % 2 === 1 ? <span key={pi} className="text-white/80" style={{ fontWeight: 600 }}>{part}</span> : <span key={pi}>{part}</span>
+            pi % 2 === 1 ? <span key={pi} className="font-semibold text-[color:var(--app-text)]">{part}</span> : <span key={pi}>{formatInlineCode(part)}</span>
           )
           : rest;
         elements.push(
@@ -225,7 +260,7 @@ function MessageBubble({ message }: { message: ChatMessage }) {
         return;
       }
       if (typeof formatted === "string" && formatted.startsWith("*") && formatted.endsWith("*")) {
-        elements.push(<p key={`p-${li}`} className="text-white/25 italic">{formatted.slice(1, -1)}</p>);
+        elements.push(<p key={`p-${li}`} className="italic text-[color:var(--app-text-faint)]">{formatted.slice(1, -1)}</p>);
         return;
       }
       elements.push(<p key={`p-${li}`}>{formatted}</p>);
@@ -238,45 +273,93 @@ function MessageBubble({ message }: { message: ChatMessage }) {
     if (parts.length <= 1) return text;
     return parts.map((part, i) =>
       i % 2 === 1 ? (
-        <code key={i} className="px-1.5 py-0.5 rounded bg-white/[0.05] text-[#00D4FF]/70 font-mono text-[10px]">{part}</code>
+        <code
+          key={i}
+          className="rounded-md px-1.5 py-0.5 font-mono text-[10px]"
+          style={{
+            color: "var(--app-accent-strong)",
+            background: "color-mix(in srgb, var(--app-accent) 12%, transparent)",
+          }}
+        >
+          {part}
+        </code>
       ) : (
         <span key={i}>{part}</span>
       )
     );
   }
 
+  const bubbleStyle = isUser
+    ? {
+        background: "color-mix(in srgb, var(--app-accent) 14%, var(--app-surface-strong))",
+        borderColor: "color-mix(in srgb, var(--app-accent) 24%, var(--app-border))",
+      }
+    : {
+        background: "var(--app-surface-strong)",
+        borderColor: "var(--app-border)",
+      };
+
   return (
     <motion.div
       initial={{ opacity: 0, y: 10 }}
       animate={{ opacity: 1, y: 0 }}
       transition={{ duration: 0.3 }}
-      className={`flex ${isUser ? "justify-end" : "justify-start"} group`}
+      className={`group flex ${isUser ? "justify-end" : "justify-start"}`}
     >
-      <div className={`max-w-[75%] ${isUser ? "items-end" : "items-start"} flex flex-col gap-1`}>
+      <div className={`flex max-w-[75%] flex-col gap-1 ${isUser ? "items-end" : "items-start"}`}>
         {message.activity && (
-          <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} className="flex items-center gap-2 px-3 py-1.5 rounded-lg bg-[#F59E0B]/5 border border-[#F59E0B]/10 mb-1">
-            {React.createElement(activityIcons[message.activity.type] || Loader2, { className: "w-3 h-3 text-[#F59E0B]/60" })}
-            <span className="text-[10px] text-[#F59E0B]/60">{message.activity.text}</span>
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            className="mb-1 flex items-center gap-2 rounded-full px-3 py-1.5"
+            style={{
+              background: "color-mix(in srgb, var(--app-warning) 12%, transparent)",
+              border: "1px solid color-mix(in srgb, var(--app-warning) 24%, transparent)",
+            }}
+          >
+            {React.createElement(activityIcons[message.activity.type] || Loader2, {
+              className: "h-3 w-3 text-[color:var(--app-warning)]",
+            })}
+            <span className="text-[10px]" style={{ color: "var(--app-warning)" }}>
+              {message.activity.text}
+            </span>
           </motion.div>
         )}
         {message.thinkingSteps && message.thinkingSteps.length > 0 && (
           <div className="mb-1 w-full">
-            <button onClick={() => setStepsOpen((v) => !v)} className="flex items-center gap-1.5 text-[10px] text-white/20 hover:text-white/35 transition-colors">
-              {stepsOpen ? <ChevronDown className="w-3 h-3" /> : <ChevronRight className="w-3 h-3" />}
-              <Sparkles className="w-3 h-3 text-[#7C6AEF]/40" />
+            <button
+              onClick={() => setStepsOpen((v) => !v)}
+              className="flex items-center gap-1.5 text-[10px] transition-colors hover:text-[color:var(--app-text)]"
+              style={{ color: "var(--app-text-faint)" }}
+            >
+              {stepsOpen ? <ChevronDown className="h-3 w-3" /> : <ChevronRight className="h-3 w-3" />}
+              <Sparkles className="h-3 w-3 text-[color:var(--app-accent)]" />
               <span>{message.thinkingSteps.length} thinking step{message.thinkingSteps.length > 1 ? "s" : ""}</span>
             </button>
             <AnimatePresence>
               {stepsOpen && (
                 <motion.div initial={{ opacity: 0, height: 0 }} animate={{ opacity: 1, height: "auto" }} exit={{ opacity: 0, height: 0 }} className="overflow-hidden">
-                  <div className="mt-1.5 space-y-1.5 pl-4 border-l border-[#7C6AEF]/10">
+                  <div className="mt-1.5 space-y-1.5 border-l pl-4" style={{ borderColor: "var(--app-border)" }}>
                     {message.thinkingSteps.map((step) => (
-                      <div key={step.id} className="p-2 rounded-lg bg-[#7C6AEF]/[0.04] border border-[#7C6AEF]/[0.06]">
-                        <div className="flex items-center gap-2 mb-0.5">
-                          <span className="text-[10px] text-[#7C6AEF]/60">{step.title}</span>
-                          <div className="w-1.5 h-1.5 rounded-full" style={{ backgroundColor: step.confidence >= 90 ? "#51CF66" : step.confidence >= 70 ? "#FCC419" : "#FF6B6B" }} />
+                      <div
+                        key={step.id}
+                        className="rounded-[1rem] border p-2.5"
+                        style={{
+                          borderColor: "var(--app-border)",
+                          background: "var(--app-surface-quiet)",
+                        }}
+                      >
+                        <div className="mb-0.5 flex items-center gap-2">
+                          <span className="text-[10px] text-[color:var(--app-text)]">{step.title}</span>
+                          <div
+                            className="h-1.5 w-1.5 rounded-full"
+                            style={{
+                              backgroundColor:
+                                step.confidence >= 90 ? "var(--app-success)" : step.confidence >= 70 ? "var(--app-warning)" : "var(--app-danger)",
+                            }}
+                          />
                         </div>
-                        <p className="text-[10px] text-white/25">{step.content}</p>
+                        <p className="text-[10px] text-[color:var(--app-text-soft)]">{step.content}</p>
                       </div>
                     ))}
                   </div>
@@ -285,13 +368,22 @@ function MessageBubble({ message }: { message: ChatMessage }) {
             </AnimatePresence>
           </div>
         )}
-        <div className={`relative rounded-2xl px-4 py-3 ${isUser ? "bg-[#7C6AEF]/10 border border-[#7C6AEF]/15 rounded-br-md" : "bg-white/[0.03] border border-white/[0.06] rounded-bl-md"}`}>
-          <div className="text-[12px] text-white/55 leading-relaxed space-y-1">{renderContent(message.content)}</div>
-          <button onClick={copyText} className="absolute -bottom-3 right-2 p-1 rounded-md bg-[#0A0A0F] border border-white/[0.06] text-white/15 hover:text-white/40 opacity-0 group-hover:opacity-100 transition-all">
-            {copied ? <Check className="w-3 h-3 text-[#4ECDC4]" /> : <Copy className="w-3 h-3" />}
+        <div
+          className={`relative rounded-[1.5rem] border px-4 py-3 shadow-[var(--app-shadow-sm)] ${
+            isUser ? "rounded-br-[0.55rem]" : "rounded-bl-[0.55rem]"
+          }`}
+          style={bubbleStyle}
+        >
+          <div className="space-y-1 text-[13px] leading-7 text-[color:var(--app-text-soft)]">{renderContent(message.content)}</div>
+          <button
+            onClick={copyText}
+            className="jarvis-icon-button absolute -bottom-3 right-2 rounded-lg border px-2 py-1 text-[color:var(--app-text-faint)] opacity-0 transition-all group-hover:opacity-100"
+            style={{ background: "var(--app-surface-strong)", borderColor: "var(--app-border)" }}
+          >
+            {copied ? <Check className="h-3 w-3 text-[color:var(--app-success)]" /> : <Copy className="h-3 w-3" />}
           </button>
         </div>
-        <span className={`text-[9px] text-white/10 px-2 ${isUser ? "text-right" : "text-left"}`}>
+        <span className={`px-2 text-[9px] text-[color:var(--app-text-faint)] ${isUser ? "text-right" : "text-left"}`}>
           {message.timestamp.toLocaleTimeString("en-US", { hour: "2-digit", minute: "2-digit" })}
         </span>
       </div>
@@ -302,13 +394,21 @@ function MessageBubble({ message }: { message: ChatMessage }) {
 function TypingIndicator() {
   return (
     <motion.div initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -8 }} className="flex justify-start">
-      <div className="flex items-center gap-2 px-4 py-3 rounded-2xl rounded-bl-md bg-white/[0.03] border border-white/[0.06]">
+      <div
+        className="flex items-center gap-2 rounded-[1.5rem] rounded-bl-[0.55rem] border px-4 py-3 shadow-[var(--app-shadow-sm)]"
+        style={{ background: "var(--app-surface-strong)", borderColor: "var(--app-border)" }}
+      >
         <div className="flex items-center gap-1">
           {[0, 1, 2].map((i) => (
-            <motion.div key={i} className="w-1.5 h-1.5 rounded-full bg-[#7C6AEF]" animate={{ opacity: [0.3, 1, 0.3], scale: [0.85, 1, 0.85] }} transition={{ duration: 1, repeat: Infinity, delay: i * 0.2 }} />
+            <motion.div
+              key={i}
+              className="h-1.5 w-1.5 rounded-full bg-[color:var(--app-accent)]"
+              animate={{ opacity: [0.3, 1, 0.3], scale: [0.85, 1, 0.85] }}
+              transition={{ duration: 1, repeat: Infinity, delay: i * 0.2 }}
+            />
           ))}
         </div>
-        <span className="text-[10px] text-white/20">JARVIS is thinking...</span>
+        <span className="text-[10px] text-[color:var(--app-text-soft)]">Jarvis is thinking fast...</span>
       </div>
     </motion.div>
   );
@@ -317,9 +417,17 @@ function TypingIndicator() {
 function ActivityBanner({ text }: { text: string }) {
   return (
     <motion.div initial={{ opacity: 0, y: 5 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }} className="flex justify-start">
-      <div className="flex items-center gap-2 px-3 py-1.5 rounded-lg bg-[#F59E0B]/5 border border-[#F59E0B]/10">
-        <Loader2 className="w-3 h-3 text-[#F59E0B]/60 animate-spin" />
-        <span className="text-[10px] text-[#F59E0B]/60">{text}</span>
+      <div
+        className="flex items-center gap-2 rounded-full px-3 py-1.5"
+        style={{
+          background: "color-mix(in srgb, var(--app-warning) 12%, transparent)",
+          border: "1px solid color-mix(in srgb, var(--app-warning) 22%, transparent)",
+        }}
+      >
+        <Loader2 className="h-3 w-3 animate-spin text-[color:var(--app-warning)]" />
+        <span className="text-[10px]" style={{ color: "var(--app-warning)" }}>
+          {text}
+        </span>
       </div>
     </motion.div>
   );
@@ -778,38 +886,50 @@ export function Chat() {
   return (
     <div className="h-full flex flex-col">
       {/* Sub-header: Mode switch + History */}
-      <div className="flex items-center justify-between px-6 py-2.5 border-b border-white/[0.03] flex-shrink-0">
+      <div className="flex flex-shrink-0 items-center justify-between border-b px-6 py-4" style={{ borderColor: "var(--app-border)" }}>
         <div className="flex items-center gap-1">
-          <button onClick={() => { setShowHistory((v) => !v); if (!showHistory) loadHistory(); }} className={`p-1.5 rounded-lg transition-colors ${showHistory ? "text-[#00D4FF] bg-[#00D4FF]/10" : "text-white/15 hover:text-white/30"}`}>
+          <button
+            onClick={() => { setShowHistory((v) => !v); if (!showHistory) loadHistory(); }}
+            className={`jarvis-icon-button h-9 w-9 rounded-full border ${showHistory ? "text-[color:var(--app-accent)]" : "text-[color:var(--app-text-faint)]"}`}
+            style={{
+              borderColor: showHistory ? "color-mix(in srgb, var(--app-accent) 26%, var(--app-border))" : "var(--app-border)",
+              background: showHistory ? "color-mix(in srgb, var(--app-accent) 12%, var(--app-surface-strong))" : "var(--app-surface)",
+            }}
+          >
             <History className="w-3.5 h-3.5" />
           </button>
           {/* Email Draft Indicator - always visible but highlights when drafts exist */}
           <button 
             onClick={handleViewDraft} 
-            className={`p-1.5 rounded-lg transition-colors relative ${hasDrafts ? "text-[#00D4FF] bg-[#00D4FF]/10" : "text-white/15 hover:text-white/30"}`} 
+            className={`jarvis-icon-button relative h-9 w-9 rounded-full border ${hasDrafts ? "text-[color:var(--app-accent)]" : "text-[color:var(--app-text-faint)]"}`}
+            style={{
+              borderColor: hasDrafts ? "color-mix(in srgb, var(--app-accent) 26%, var(--app-border))" : "var(--app-border)",
+              background: hasDrafts ? "color-mix(in srgb, var(--app-accent) 12%, var(--app-surface-strong))" : "var(--app-surface)",
+            }}
             title={hasDrafts ? "View email draft" : "No pending drafts"}
           >
             <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3 8l7.89 5.26a2 2 0 002.22 0L21 8M5 19h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v10a2 2 0 002 2z" />
             </svg>
-            {hasDrafts && <span className="absolute -top-0.5 -right-0.5 w-2 h-2 bg-[#00D4FF] rounded-full animate-pulse" />}
+            {hasDrafts && <span className="absolute -right-0.5 -top-0.5 h-2.5 w-2.5 rounded-full bg-[color:var(--app-accent)] shadow-[0_0_0_4px_color-mix(in_srgb,var(--app-surface-strong)_70%,transparent)]" />}
           </button>
           {sessionId && (
-            <button onClick={startNewChat} className="ml-1 px-2 py-1 text-[10px] text-white/20 hover:text-white/40 hover:bg-white/[0.03] rounded-lg transition-colors">
+            <button onClick={startNewChat} className="jarvis-button-ghost ml-1 rounded-full px-3 py-2 text-[11px]">
               + New Chat
             </button>
           )}
         </div>
-        <div className="flex items-center bg-white/[0.03] border border-white/[0.06] rounded-xl p-0.5 relative">
+        <div className="jarvis-tab-switch relative">
           <motion.div
-            className="absolute top-0.5 bottom-0.5 rounded-lg bg-white/[0.06]"
+            className="absolute bottom-0.5 top-0.5 rounded-[0.95rem]"
+            style={{ background: "color-mix(in srgb, var(--app-accent) 10%, var(--app-surface-strong))" }}
             animate={{ left: mode === "general" ? "2px" : "50%", width: "calc(50% - 2px)" }}
             transition={{ duration: 0.2, ease: "easeInOut" }}
           />
-          <button onClick={() => setMode("general")} className={`relative z-10 flex items-center gap-1.5 px-3 py-1.5 text-[11px] rounded-lg transition-colors ${mode === "general" ? "text-white/70" : "text-white/25 hover:text-white/40"}`}>
+          <button onClick={() => setMode("general")} className={`jarvis-tab-button relative z-10 ${mode === "general" ? "is-active" : ""}`}>
             <MessageCircle className="w-3 h-3" />General
           </button>
-          <button onClick={() => setMode("realtime")} className={`relative z-10 flex items-center gap-1.5 px-3 py-1.5 text-[11px] rounded-lg transition-colors ${mode === "realtime" ? "text-white/70" : "text-white/25 hover:text-white/40"}`}>
+          <button onClick={() => setMode("realtime")} className={`jarvis-tab-button relative z-10 ${mode === "realtime" ? "is-active" : ""}`}>
             <Globe className="w-3 h-3" />Realtime
           </button>
         </div>
@@ -819,21 +939,37 @@ export function Chat() {
       {/* Chat History Panel */}
       <AnimatePresence>
         {showHistory && (
-          <motion.div initial={{ opacity: 0, height: 0 }} animate={{ opacity: 1, height: "auto" }} exit={{ opacity: 0, height: 0 }} className="border-b border-white/[0.04] overflow-hidden">
-            <div className="max-h-64 overflow-y-auto p-3 space-y-1">
-              {loadingSessions && <p className="text-[11px] text-white/20 text-center py-4">Loading...</p>}
-              {!loadingSessions && sessions.length === 0 && <p className="text-[11px] text-white/20 text-center py-4">No previous chats</p>}
+          <motion.div
+            initial={{ opacity: 0, height: 0 }}
+            animate={{ opacity: 1, height: "auto" }}
+            exit={{ opacity: 0, height: 0 }}
+            className="overflow-hidden border-b"
+            style={{ borderColor: "var(--app-border)" }}
+          >
+            <div className="jarvis-scroll max-h-64 space-y-2 p-3">
+              {loadingSessions && <p className="py-4 text-center text-[11px] text-[color:var(--app-text-faint)]">Loading…</p>}
+              {!loadingSessions && sessions.length === 0 && <p className="py-4 text-center text-[11px] text-[color:var(--app-text-faint)]">No previous chats</p>}
               {sessions.map((s) => (
                 <button
                   key={s.session_id}
                   onClick={() => loadSession(s.session_id)}
-                  className={`w-full text-left px-3 py-2 rounded-lg hover:bg-white/[0.04] transition-colors ${sessionId === s.session_id ? "bg-white/[0.04] border border-[#7C6AEF]/15" : ""}`}
+                  className="jarvis-list-row w-full rounded-[1.15rem] border px-3 py-3 text-left transition-colors"
+                  style={{
+                    borderColor:
+                      sessionId === s.session_id
+                        ? "color-mix(in srgb, var(--app-accent) 24%, var(--app-border))"
+                        : "var(--app-border)",
+                    background:
+                      sessionId === s.session_id
+                        ? "color-mix(in srgb, var(--app-accent) 10%, var(--app-surface-strong))"
+                        : "var(--app-surface-quiet)",
+                  }}
                 >
-                  <p className="text-[11px] text-white/50 truncate">{s.preview}</p>
-                  <div className="flex items-center gap-2 mt-0.5">
-                    <span className="text-[9px] text-white/15 font-mono">{s.message_count} msgs</span>
-                    {s.device_name && <span className="text-[9px] text-white/10">{s.device_name}</span>}
-                    {s.updated_at && <span className="text-[9px] text-white/10">{new Date(s.updated_at * 1000).toLocaleDateString()}</span>}
+                  <p className="truncate text-[12px] text-[color:var(--app-text)]">{s.preview}</p>
+                  <div className="mt-1 flex items-center gap-2">
+                    <span className="text-[9px] font-mono text-[color:var(--app-text-faint)]">{s.message_count} msgs</span>
+                    {s.device_name && <span className="text-[9px] text-[color:var(--app-text-faint)]">{s.device_name}</span>}
+                    {s.updated_at && <span className="text-[9px] text-[color:var(--app-text-faint)]">{new Date(s.updated_at * 1000).toLocaleDateString()}</span>}
                   </div>
                 </button>
               ))}
@@ -850,20 +986,31 @@ export function Chat() {
           </div>
         </div>
         {!hasMessages ? (
-          <div className="relative z-10 h-full flex flex-col items-center justify-center">
-            <motion.div initial={{ opacity: 0, scale: 0.9 }} animate={{ opacity: 1, scale: 1 }} transition={{ duration: 0.5 }} className="flex w-full max-w-4xl flex-col items-center gap-6 py-12">
-              <div className="w-16 h-16 rounded-2xl bg-gradient-to-br from-[#7C6AEF]/15 to-[#00D4FF]/10 border border-[#7C6AEF]/15 flex items-center justify-center">
-                <Layers className="w-7 h-7 text-[#7C6AEF]/50" />
+          <div className="relative z-10 flex h-full flex-col items-center justify-center">
+            <motion.div initial={{ opacity: 0, scale: 0.96 }} animate={{ opacity: 1, scale: 1 }} transition={{ duration: 0.5 }} className="flex w-full max-w-4xl flex-col items-center gap-8 py-12">
+              <div
+                className="flex h-16 w-16 items-center justify-center rounded-[1.7rem] border shadow-[var(--app-shadow-sm)]"
+                style={{
+                  borderColor: "color-mix(in srgb, var(--app-accent) 20%, var(--app-border))",
+                  background: "linear-gradient(135deg, color-mix(in srgb, var(--app-accent) 12%, var(--app-surface-strong)) 0%, var(--app-surface-strong) 100%)",
+                }}
+              >
+                <Sparkles className="h-7 w-7 text-[color:var(--app-accent)]" />
               </div>
-              <div className="text-center space-y-1.5 max-w-md">
-                <h2 className="text-xl text-white/80 tracking-wide">{greetingByTime()}</h2>
-                <p className="text-sm text-white/25">How may I assist you today?</p>
+              <div className="max-w-2xl space-y-3 text-center">
+                <p className="jarvis-page-kicker">Conversation</p>
+                <h2 className="text-3xl tracking-[-0.04em] text-[color:var(--app-text)] sm:text-4xl">
+                  {greetingByTime()} Let&apos;s make today feel lighter.
+                </h2>
+                <p className="mx-auto max-w-xl text-sm leading-7 text-[color:var(--app-text-soft)] sm:text-[15px]">
+                  Ask for a quick answer, plan the day, search live information, or hand me a task that needs the full Jarvis stack.
+                </p>
               </div>
-              <div className="flex flex-wrap items-center justify-center gap-2 mt-2 max-w-2xl">
+              <div className="mt-2 flex max-w-2xl flex-wrap items-center justify-center gap-2.5">
                 {quickChips.map((chip) => (
-                  <motion.button key={chip.label} whileHover={{ scale: 1.02 }} whileTap={{ scale: 0.97 }} onClick={() => sendMessage(chip.label)} className="flex items-center gap-2 px-4 py-2 rounded-xl bg-white/[0.03] border border-white/[0.06] hover:bg-white/[0.05] hover:border-white/[0.1] transition-all">
-                    <chip.icon className="w-3.5 h-3.5 text-[#7C6AEF]/50" />
-                    <span className="text-[11px] text-white/40">{chip.label}</span>
+                  <motion.button key={chip.label} whileHover={{ scale: 1.02 }} whileTap={{ scale: 0.98 }} onClick={() => sendMessage(chip.label)} className="jarvis-chip">
+                    <chip.icon className="h-3.5 w-3.5 text-[color:var(--app-accent)]" />
+                    <span>{chip.label}</span>
                   </motion.button>
                 ))}
               </div>
@@ -887,15 +1034,25 @@ export function Chat() {
       </div>
 
       {/* Input bar */}
-      <div className="flex-shrink-0 border-t border-white/[0.04] bg-[#0A0A0F]/90 backdrop-blur-xl px-6 py-3">
+      <div
+        className="flex-shrink-0 border-t px-6 py-4"
+        style={{
+          borderColor: "var(--app-border)",
+          background: "color-mix(in srgb, var(--app-surface) 82%, transparent)",
+          backdropFilter: "blur(22px)",
+        }}
+      >
         <div className="max-w-3xl mx-auto">
           <AnimatePresence>
             {attachedImage && (
               <motion.div initial={{ opacity: 0, height: 0 }} animate={{ opacity: 1, height: "auto" }} exit={{ opacity: 0, height: 0 }} className="mb-2">
-                <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg bg-white/[0.03] border border-white/[0.06]">
-                  <ImageIcon className="w-3 h-3 text-[#7C6AEF]/50" />
-                  <span className="text-[10px] text-white/40">{attachedImage}</span>
-                  <button onClick={() => setAttachedImage(null)} className="p-0.5 text-white/20 hover:text-white/50 transition-colors"><X className="w-3 h-3" /></button>
+                <div
+                  className="inline-flex items-center gap-2 rounded-full border px-3 py-1.5"
+                  style={{ background: "var(--app-surface-strong)", borderColor: "var(--app-border)" }}
+                >
+                  <ImageIcon className="h-3 w-3 text-[color:var(--app-accent)]" />
+                  <span className="text-[10px] text-[color:var(--app-text-soft)]">{attachedImage}</span>
+                  <button onClick={() => setAttachedImage(null)} className="rounded-full p-0.5 text-[color:var(--app-text-faint)] transition-colors hover:text-[color:var(--app-text)]"><X className="w-3 h-3" /></button>
                 </div>
               </motion.div>
             )}
@@ -910,16 +1067,24 @@ export function Chat() {
                 placeholder="Ask Jarvis anything..."
                 maxLength={32000}
                 rows={1}
-                className="w-full resize-none bg-white/[0.03] border border-white/[0.06] rounded-xl px-4 py-2.5 pr-32 text-[12px] text-white placeholder-white/15 focus:outline-none focus:border-[#7C6AEF]/20 focus:bg-white/[0.04] transition-all leading-relaxed"
+                className="jarvis-textarea w-full resize-none rounded-[1.5rem] px-4 py-3 pr-32 text-[13px] leading-relaxed"
                 style={{ minHeight: 42 }}
               />
-              <div className="absolute right-2 bottom-1.5 flex items-center gap-0.5">
+              <div className="absolute bottom-2 right-2 flex items-center gap-1">
                 <input ref={fileInputRef} type="file" accept="image/*" className="hidden" onChange={handleFileChange} />
-                <button onClick={handleImageAttach} className="p-1.5 text-white/15 hover:text-white/35 transition-colors rounded-lg hover:bg-white/[0.03]"><Paperclip className="w-3.5 h-3.5" /></button>
-                <button onClick={toggleVoiceCall} className={`p-1.5 rounded-lg transition-colors ${micActive ? "text-[#FF6B6B] bg-[#FF6B6B]/10" : "text-white/15 hover:text-white/35 hover:bg-white/[0.03]"}`}>
+                <button onClick={handleImageAttach} className="jarvis-icon-button h-9 w-9 rounded-full text-[color:var(--app-text-faint)]"><Paperclip className="w-3.5 h-3.5" /></button>
+                <button
+                  onClick={toggleVoiceCall}
+                  className={`jarvis-icon-button h-9 w-9 rounded-full ${micActive ? "text-[color:var(--app-danger)]" : "text-[color:var(--app-text-faint)]"}`}
+                  style={micActive ? { background: "color-mix(in srgb, var(--app-danger) 12%, var(--app-surface-strong))" } : undefined}
+                >
                   {micActive ? <MicOff className="w-3.5 h-3.5" /> : <Mic className="w-3.5 h-3.5" />}
                 </button>
-                <button onClick={() => setTtsEnabled((v) => !v)} className={`p-1.5 rounded-lg transition-colors ${ttsEnabled ? "text-[#4ECDC4] bg-[#4ECDC4]/10" : "text-white/15 hover:text-white/35 hover:bg-white/[0.03]"}`}>
+                <button
+                  onClick={() => setTtsEnabled((v) => !v)}
+                  className={`jarvis-icon-button h-9 w-9 rounded-full ${ttsEnabled ? "text-[color:var(--app-success)]" : "text-[color:var(--app-text-faint)]"}`}
+                  style={ttsEnabled ? { background: "color-mix(in srgb, var(--app-success) 12%, var(--app-surface-strong))" } : undefined}
+                >
                   {ttsEnabled ? <Volume2 className="w-3.5 h-3.5" /> : <VolumeX className="w-3.5 h-3.5" />}
                 </button>
                   <motion.button
@@ -927,22 +1092,24 @@ export function Chat() {
                   whileTap={{ scale: 0.9 }}
                   onClick={() => sendMessage()}
                   disabled={(required && checked && !authenticated) || (!input.trim() && !attachedImage)}
-                  className={`p-1.5 rounded-lg transition-all ${input.trim() || attachedImage ? "text-white bg-[#7C6AEF]/20 hover:bg-[#7C6AEF]/30" : "text-white/10 cursor-not-allowed"}`}
+                  className={`flex h-9 w-9 items-center justify-center rounded-full transition-all ${
+                    input.trim() || attachedImage ? "jarvis-button-primary" : "cursor-not-allowed border border-[color:var(--app-border)] bg-[color:var(--app-surface)] text-[color:var(--app-text-faint)] opacity-50"
+                  }`}
                 >
                   <Send className="w-3.5 h-3.5" />
                 </motion.button>
               </div>
             </div>
           </div>
-          <div className="flex items-center justify-between mt-1.5 px-1">
+          <div className="mt-2 flex items-center justify-between px-1">
             <div className="flex items-center gap-2">
-              <span className="text-[9px] text-white/10">{mode === "general" ? "General Mode" : "Realtime Mode"}</span>
-              {micActive && <span className="text-[9px] text-[#FF6B6B]/55">Voice: {voiceState}</span>}
+              <span className="text-[9px] text-[color:var(--app-text-faint)]">{mode === "general" ? "General mode" : "Realtime mode"}</span>
+              {micActive && <span className="text-[9px] text-[color:var(--app-danger)]">Voice: {voiceState}</span>}
               {mode === "realtime" && (
-                <span className="text-[9px] text-[#4ECDC4]/30 flex items-center gap-1"><Globe className="w-2.5 h-2.5" />Web search active</span>
+                <span className="flex items-center gap-1 text-[9px] text-[color:var(--app-success)]"><Globe className="w-2.5 h-2.5" />Web search active</span>
               )}
             </div>
-            <span className="text-[9px] text-white/10 font-mono">{input.length.toLocaleString()} / 32,000</span>
+            <span className="jarvis-mono text-[9px] text-[color:var(--app-text-faint)]">{input.length.toLocaleString()} / 32,000</span>
           </div>
         </div>
       </div>

@@ -1,24 +1,29 @@
+import React, { useEffect, useMemo, useState } from "react";
 import { Outlet, useLocation, useNavigate } from "react-router";
+import { AnimatePresence, motion } from "motion/react";
+import { useTheme } from "next-themes";
 import {
   Activity,
-  Network,
   Bell,
-  Search,
-  Settings,
-  ChevronLeft,
-  ChevronRight,
-  Sparkles,
+  Clipboard,
   Command,
   Gauge,
   MessageCircle,
+  MoonStar,
+  Network,
+  Search,
+  Settings,
+  Sparkles,
+  SunMedium,
   Wallet,
-  Zap,
-  Clipboard,
+  Workflow,
+  Users,
+  ChevronLeft,
+  ChevronRight,
 } from "lucide-react";
-import React, { useState, useEffect } from "react";
-import { motion, AnimatePresence } from "motion/react";
 import { clsx } from "clsx";
 import { twMerge } from "tailwind-merge";
+
 function cn(...inputs: (string | undefined | null | false)[]) {
   return twMerge(clsx(inputs));
 }
@@ -26,28 +31,21 @@ function cn(...inputs: (string | undefined | null | false)[]) {
 export function Layout() {
   const location = useLocation();
   const navigate = useNavigate();
+  const { resolvedTheme, setTheme } = useTheme();
+  const [mounted, setMounted] = useState(false);
   const [collapsed, setCollapsed] = useState(false);
   const [currentTime, setCurrentTime] = useState(new Date());
-  const [searchFocused, setSearchFocused] = useState(false);
   const [commandOpen, setCommandOpen] = useState(false);
   const [commandQuery, setCommandQuery] = useState("");
+
+  useEffect(() => {
+    setMounted(true);
+  }, []);
 
   useEffect(() => {
     const timer = setInterval(() => setCurrentTime(new Date()), 1000);
     return () => clearInterval(timer);
   }, []);
-
-  const navItems = [
-    { path: "/chat", icon: MessageCircle, label: "Chat", badge: null },
-    { path: "/activity", icon: Activity, label: "Activity", badge: null },
-    { path: "/monitoring", icon: Gauge, label: "Monitoring", badge: null },
-    { path: "/finance", icon: Wallet, label: "Finance", badge: null },
-    { path: "/workflows", icon: Zap, label: "Workflows", badge: null },
-  ];
-
-  const secondaryNav = [
-    { path: "/settings", icon: Settings, label: "Settings" },
-  ];
 
   useEffect(() => {
     function onKeyDown(event: KeyboardEvent) {
@@ -60,63 +58,93 @@ export function Layout() {
       }
     }
     window.addEventListener("keydown", onKeyDown);
-    return () => {
-      window.removeEventListener("keydown", onKeyDown);
-    };
+    return () => window.removeEventListener("keydown", onKeyDown);
   }, []);
 
-  const commandItems = [
-    { id: "nav-chat", label: "Go to Chat", hint: "Conversation hub", run: () => navigate("/chat"), icon: MessageCircle },
-    { id: "nav-monitoring", label: "Go to Monitoring", hint: "System stats and soul data", run: () => navigate("/monitoring"), icon: Gauge },
-    { id: "nav-workflows", label: "Open Workflows", hint: "Automations and builders", run: () => navigate("/workflows"), icon: Zap },
-    { id: "nav-settings", label: "Open Settings", hint: "Configuration surface", run: () => navigate("/settings"), icon: Settings },
-    {
-      id: "copy-page-url",
-      label: "Copy current page URL",
-      hint: "Quick share action",
-      run: () => void navigator.clipboard.writeText(window.location.href),
-      icon: Clipboard,
-    },
-  ];
+  const navItems = useMemo(
+    () => [
+      { path: "/chat", icon: MessageCircle, label: "Chat", hint: "Conversation hub" },
+      { path: "/activity", icon: Activity, label: "Activity", hint: "Live status and memory" },
+      { path: "/people", icon: Users, label: "People", hint: "Relationship memory and briefs" },
+      { path: "/monitoring", icon: Gauge, label: "Monitoring", hint: "Soul, usage, systems" },
+      { path: "/finance", icon: Wallet, label: "Finance", hint: "Budgets and expenses" },
+      { path: "/workflows", icon: Workflow, label: "Workflows", hint: "Automations and builders" },
+    ],
+    [],
+  );
+
+  const secondaryNav = useMemo(
+    () => [{ path: "/settings", icon: Settings, label: "Settings", hint: "Preferences and devices" }],
+    [],
+  );
+
+  const commandItems = useMemo(
+    () => [
+      { id: "nav-chat", label: "Go to Chat", hint: "Conversation hub", run: () => navigate("/chat"), icon: MessageCircle },
+      { id: "nav-activity", label: "Go to Activity", hint: "Logs and quick commands", run: () => navigate("/activity"), icon: Activity },
+      { id: "nav-people", label: "Open People", hint: "Contact memory and social briefs", run: () => navigate("/people"), icon: Users },
+      { id: "nav-monitoring", label: "Go to Monitoring", hint: "System and soul state", run: () => navigate("/monitoring"), icon: Gauge },
+      { id: "nav-workflows", label: "Open Workflows", hint: "Automation surface", run: () => navigate("/workflows"), icon: Workflow },
+      { id: "nav-finance", label: "Open Finance", hint: "Budget tracking", run: () => navigate("/finance"), icon: Wallet },
+      { id: "nav-settings", label: "Open Settings", hint: "Configuration", run: () => navigate("/settings"), icon: Settings },
+      {
+        id: "copy-page-url",
+        label: "Copy current page URL",
+        hint: "Quick share action",
+        run: () => void navigator.clipboard.writeText(window.location.href),
+        icon: Clipboard,
+      },
+    ],
+    [navigate],
+  );
 
   const filteredCommands = commandItems.filter((item) => {
-    const q = commandQuery.trim().toLowerCase();
-    if (!q) {
+    const query = commandQuery.trim().toLowerCase();
+    if (!query) {
       return true;
     }
-    return item.label.toLowerCase().includes(q) || item.hint.toLowerCase().includes(q);
+    return item.label.toLowerCase().includes(query) || item.hint.toLowerCase().includes(query);
   });
 
+  const currentPageLabel =
+    [...navItems, ...secondaryNav].find((item) => location.pathname.startsWith(item.path))?.label ?? "Dashboard";
+
+  const currentPageHint =
+    [...navItems, ...secondaryNav].find((item) => location.pathname.startsWith(item.path))?.hint ??
+    "Personal operating system";
+
+  const isDark = mounted ? resolvedTheme === "dark" : false;
+
   return (
-    <div className="flex h-screen w-full bg-[#0A0A0F] text-white font-sans overflow-hidden selection:bg-[#00D4FF]/30">
+    <div className="jarvis-shell flex h-screen w-full overflow-hidden">
       <AnimatePresence>
         {commandOpen && (
           <motion.div
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
-            className="absolute inset-0 z-50 flex items-start justify-center bg-black/45 px-4 pt-24 backdrop-blur-md"
+            className="jarvis-modal-backdrop absolute inset-0 z-50 flex items-start justify-center px-4 pt-24"
             onClick={() => setCommandOpen(false)}
           >
             <motion.div
               initial={{ y: -18, opacity: 0 }}
               animate={{ y: 0, opacity: 1 }}
               exit={{ y: -18, opacity: 0 }}
-              className="w-full max-w-2xl rounded-3xl border border-white/[0.08] bg-[#0A0A0F]/95 p-4 shadow-[0_20px_90px_rgba(0,0,0,0.55)]"
+              className="jarvis-command-surface p-4"
               onClick={(event) => event.stopPropagation()}
             >
-              <div className="flex items-center gap-3 rounded-2xl border border-white/[0.06] bg-white/[0.03] px-4 py-3">
-                <Search className="h-4 w-4 text-[#00D4FF]/70" />
+              <div className="jarvis-search px-4 py-3">
+                <Search className="h-4 w-4" />
                 <input
                   autoFocus
                   value={commandQuery}
                   onChange={(event) => setCommandQuery(event.target.value)}
-                  placeholder="Command Center: navigate, launch, open folders, trigger native actions..."
-                  className="w-full bg-transparent text-sm text-white/80 placeholder:text-white/25 focus:outline-none"
+                  placeholder="Search routes, launch areas, copy context..."
+                  className="w-full bg-transparent text-sm text-[color:var(--app-text)] placeholder:text-[color:var(--app-text-faint)] focus:outline-none"
                 />
-                <span className="text-[10px] text-white/20">ESC</span>
+                <span className="text-[10px] jarvis-faint">ESC</span>
               </div>
-              <div className="mt-3 max-h-[420px] space-y-2 overflow-auto pr-1">
+              <div className="jarvis-scroll mt-3 max-h-[420px] space-y-2 overflow-auto pr-1">
                 {filteredCommands.map((item) => (
                   <button
                     key={item.id}
@@ -125,17 +153,19 @@ export function Layout() {
                       setCommandOpen(false);
                       setCommandQuery("");
                     }}
-                    className="flex w-full items-center gap-3 rounded-2xl border border-white/[0.05] bg-white/[0.02] px-4 py-3 text-left hover:bg-white/[0.05]"
+                    className="jarvis-command-item flex w-full items-center gap-3 px-4 py-3 text-left"
                   >
-                    <item.icon className="h-4 w-4 text-[#4ECDC4]" />
+                    <div className="flex h-9 w-9 items-center justify-center rounded-2xl bg-[color:var(--app-accent-soft)] text-[color:var(--app-accent)]">
+                      <item.icon className="h-4 w-4" />
+                    </div>
                     <div className="min-w-0 flex-1">
-                      <p className="text-sm text-white/72">{item.label}</p>
-                      <p className="text-[11px] text-white/28">{item.hint}</p>
+                      <p className="text-sm text-[color:var(--app-text)]">{item.label}</p>
+                      <p className="text-[11px] jarvis-faint">{item.hint}</p>
                     </div>
                   </button>
                 ))}
                 {filteredCommands.length === 0 && (
-                  <div className="rounded-2xl border border-white/[0.05] bg-white/[0.02] px-4 py-6 text-center text-sm text-white/30">
+                  <div className="jarvis-surface-quiet rounded-[1.1rem] px-4 py-6 text-center text-sm jarvis-muted">
                     Nothing matched that command.
                   </div>
                 )}
@@ -145,19 +175,14 @@ export function Layout() {
         )}
       </AnimatePresence>
 
-      {/* Sidebar */}
       <motion.aside
-        animate={{ width: collapsed ? 72 : 240 }}
-        transition={{ duration: 0.3, ease: "easeInOut" }}
-        className="border-r border-white/[0.04] bg-[#0A0A0F]/80 backdrop-blur-xl flex flex-col relative z-20 flex-shrink-0"
+        animate={{ width: collapsed ? 84 : 272 }}
+        transition={{ duration: 0.28, ease: "easeInOut" }}
+        className="jarvis-sidebar relative z-20 flex h-full flex-shrink-0 flex-col"
       >
-        {/* Subtle gradient line on right edge */}
-        <div className="absolute right-0 top-0 w-px h-full bg-gradient-to-b from-[#00D4FF]/20 via-[#7C6AEF]/10 to-transparent" />
-
-        {/* Logo */}
-        <div className="h-16 flex items-center px-5 gap-3 flex-shrink-0">
-          <div className="w-8 h-8 rounded-xl bg-gradient-to-br from-[#0066FF] to-[#00D4FF] flex items-center justify-center shadow-[0_0_20px_rgba(0,212,255,0.25)] flex-shrink-0">
-            <Network className="w-4 h-4 text-white" />
+        <div className="flex h-18 items-center gap-3 px-5 pt-5">
+          <div className="flex h-11 w-11 items-center justify-center rounded-[1.1rem] border border-[color:var(--app-border)] bg-[color:var(--app-surface-strong)] shadow-[var(--app-shadow-sm)]">
+            <Network className="h-5 w-5 text-[color:var(--app-accent)]" />
           </div>
           <AnimatePresence>
             {!collapsed && (
@@ -165,215 +190,162 @@ export function Layout() {
                 initial={{ opacity: 0, width: 0 }}
                 animate={{ opacity: 1, width: "auto" }}
                 exit={{ opacity: 0, width: 0 }}
-                transition={{ duration: 0.2 }}
                 className="overflow-hidden"
               >
-                <span className="text-sm tracking-[0.2em] bg-clip-text text-transparent bg-gradient-to-r from-white to-white/60 whitespace-nowrap">
-                  J.A.R.V.I.S
-                </span>
+                <p className="jarvis-page-kicker">Personal OS</p>
+                <p className="text-sm font-semibold tracking-[0.22em] text-[color:var(--app-text)]">J.A.R.V.I.S</p>
               </motion.div>
             )}
           </AnimatePresence>
         </div>
 
-        {/* Primary nav */}
-        <nav className="flex-1 px-3 py-3 space-y-1">
-          {navItems.map((item) => {
-            const isActive = location.pathname.includes(item.path);
-            return (
-              <button
-                key={item.path}
-                onClick={() => navigate(item.path)}
-                className={cn(
-                  "w-full flex items-center gap-3 rounded-xl text-sm transition-all duration-200 group relative text-left",
-                  collapsed ? "justify-center px-0 py-2.5" : "px-3 py-2.5",
-                  isActive
-                    ? "bg-[#0066FF]/8 text-[#00D4FF]"
-                    : "text-white/40 hover:text-white/70 hover:bg-white/[0.03]"
-                )}
-              >
-                <item.icon
-                  className={cn(
-                    "w-[18px] h-[18px] transition-colors flex-shrink-0",
-                    isActive ? "text-[#00D4FF]" : "text-white/30 group-hover:text-white/60"
-                  )}
-                />
-                <AnimatePresence>
-                  {!collapsed && (
-                    <motion.span
-                      initial={{ opacity: 0 }}
-                      animate={{ opacity: 1 }}
-                      exit={{ opacity: 0 }}
-                      transition={{ duration: 0.15 }}
-                      className="whitespace-nowrap"
-                    >
-                      {item.label}
-                    </motion.span>
-                  )}
-                </AnimatePresence>
-                {isActive && (
-                  <motion.div
-                    layoutId="nav-indicator"
-                    className="absolute right-0 top-1/2 -translate-y-1/2 w-[3px] h-5 rounded-l-full bg-[#00D4FF] shadow-[0_0_8px_#00D4FF]"
-                  />
-                )}
-                {item.badge && !collapsed && (
-                  <span className="ml-auto text-[10px] bg-red-500/20 text-red-400 px-1.5 py-0.5 rounded-full">
-                    {item.badge}
-                  </span>
-                )}
-              </button>
-            );
-          })}
-
-          {/* Divider */}
-          <div className="pt-3 pb-1">
-            <div className="h-px bg-white/[0.04]" />
-          </div>
-
-          {secondaryNav.map((item) => {
-            const isActive = location.pathname.includes(item.path);
-            return (
-              <button
-                key={item.path}
-                onClick={() => navigate(item.path)}
-                className={cn(
-                  "w-full flex items-center gap-3 rounded-xl text-sm transition-all duration-200 group text-left",
-                  collapsed ? "justify-center px-0 py-2.5" : "px-3 py-2.5",
-                  isActive
-                    ? "bg-white/5 text-white/80"
-                    : "text-white/30 hover:text-white/50 hover:bg-white/[0.02]"
-                )}
-              >
-                <item.icon className="w-[18px] h-[18px] flex-shrink-0" />
-                <AnimatePresence>
-                  {!collapsed && (
-                    <motion.span
-                      initial={{ opacity: 0 }}
-                      animate={{ opacity: 1 }}
-                      exit={{ opacity: 0 }}
-                      transition={{ duration: 0.15 }}
-                      className="whitespace-nowrap"
-                    >
-                      {item.label}
-                    </motion.span>
-                  )}
-                </AnimatePresence>
-              </button>
-            );
-          })}
-        </nav>
-
-        {/* System Status */}
-        <AnimatePresence>
+        <div className="px-4 pt-5">
           {!collapsed && (
-            <motion.div
-              initial={{ opacity: 0 }}
-              animate={{ opacity: 1 }}
-              exit={{ opacity: 0 }}
-              className="px-4 pb-3"
-            >
-              <div className="p-3 rounded-xl bg-white/[0.02] border border-white/[0.04] space-y-2">
-                <div className="flex items-center gap-2">
-                  <Sparkles className="w-3 h-3 text-[#4ECDC4]" />
-                  <span className="text-[10px] text-white/40 uppercase tracking-widest">System</span>
-                </div>
-                <div className="flex items-center gap-2">
-                  <div className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
-                  <span className="text-[11px] text-white/50">All systems nominal</span>
-                </div>
-                <div className="text-[10px] text-white/20 font-mono">
-                  {currentTime.toLocaleTimeString("en-US", { hour12: false })}
-                </div>
+            <div className="jarvis-surface-quiet rounded-[1.2rem] px-4 py-3">
+              <p className="jarvis-page-kicker">System</p>
+              <div className="mt-2 flex items-center gap-2">
+                <span className="h-2 w-2 rounded-full bg-[color:var(--app-success)]" />
+                <span className="text-sm text-[color:var(--app-text)]">All systems nominal</span>
               </div>
-            </motion.div>
+              <p className="mt-1 text-[11px] jarvis-faint jarvis-mono">
+                {currentTime.toLocaleTimeString("en-US", { hour12: false })}
+              </p>
+            </div>
           )}
-        </AnimatePresence>
-
-        {/* Collapse toggle */}
-        <div className="px-3 pb-3">
-          <button
-            onClick={() => setCollapsed(!collapsed)}
-            className="w-full flex items-center justify-center py-2 rounded-xl text-white/20 hover:text-white/40 hover:bg-white/[0.02] transition-all"
-          >
-            {collapsed ? <ChevronRight className="w-4 h-4" /> : <ChevronLeft className="w-4 h-4" />}
-          </button>
         </div>
 
-        {/* User */}
-        <div className="p-3 border-t border-white/[0.04] flex-shrink-0">
-          <div className={cn(
-            "flex items-center gap-3 p-2 rounded-xl hover:bg-white/[0.03] cursor-pointer transition-colors",
-            collapsed && "justify-center"
-          )}>
-            <div className="w-8 h-8 rounded-full bg-gradient-to-br from-[#7C6AEF] to-[#0066FF] flex items-center justify-center flex-shrink-0 shadow-[0_0_10px_rgba(124,106,239,0.2)]">
-              <span className="text-[10px] text-white">U</span>
-            </div>
-            <AnimatePresence>
-              {!collapsed && (
-                <motion.div
-                  initial={{ opacity: 0 }}
-                  animate={{ opacity: 1 }}
-                  exit={{ opacity: 0 }}
-                  className="flex-1 min-w-0"
+        <nav className="flex-1 px-4 py-5">
+          <div className="space-y-1.5">
+            {navItems.map((item) => {
+              const isActive = location.pathname.startsWith(item.path);
+              return (
+                <button
+                  key={item.path}
+                  onClick={() => navigate(item.path)}
+                  className={cn(
+                    "jarvis-sidebar-item",
+                    isActive && "active",
+                    collapsed ? "justify-center px-0 py-3" : "px-4 py-3",
+                  )}
+                  title={collapsed ? item.label : undefined}
                 >
-                  <p className="text-xs text-white/70 truncate">User</p>
-                  <p className="text-[10px] text-white/25 truncate">Online</p>
-                </motion.div>
+                  <item.icon className="h-[18px] w-[18px] flex-shrink-0" />
+                  <AnimatePresence>
+                    {!collapsed && (
+                      <motion.div
+                        initial={{ opacity: 0, width: 0 }}
+                        animate={{ opacity: 1, width: "auto" }}
+                        exit={{ opacity: 0, width: 0 }}
+                        className="min-w-0 overflow-hidden text-left"
+                      >
+                        <p className="truncate text-sm">{item.label}</p>
+                        <p className="truncate text-[11px] jarvis-faint">{item.hint}</p>
+                      </motion.div>
+                    )}
+                  </AnimatePresence>
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="my-5 border-t border-[color:var(--app-border)]" />
+
+          <div className="space-y-1.5">
+            {secondaryNav.map((item) => {
+              const isActive = location.pathname.startsWith(item.path);
+              return (
+                <button
+                  key={item.path}
+                  onClick={() => navigate(item.path)}
+                  className={cn(
+                    "jarvis-sidebar-item",
+                    isActive && "active",
+                    collapsed ? "justify-center px-0 py-3" : "px-4 py-3",
+                  )}
+                  title={collapsed ? item.label : undefined}
+                >
+                  <item.icon className="h-[18px] w-[18px] flex-shrink-0" />
+                  <AnimatePresence>
+                    {!collapsed && (
+                      <motion.div
+                        initial={{ opacity: 0, width: 0 }}
+                        animate={{ opacity: 1, width: "auto" }}
+                        exit={{ opacity: 0, width: 0 }}
+                        className="min-w-0 overflow-hidden text-left"
+                      >
+                        <p className="truncate text-sm">{item.label}</p>
+                        <p className="truncate text-[11px] jarvis-faint">{item.hint}</p>
+                      </motion.div>
+                    )}
+                  </AnimatePresence>
+                </button>
+              );
+            })}
+          </div>
+        </nav>
+
+        <div className="mt-auto px-4 pb-4">
+          <div className={cn("jarvis-surface-quiet rounded-[1.2rem] p-3", collapsed && "p-2")}>
+            <div className={cn("flex items-center gap-3", collapsed && "justify-center")}>
+              <div className="flex h-10 w-10 items-center justify-center rounded-full bg-[color:var(--app-accent-soft)] text-sm font-semibold text-[color:var(--app-accent)]">
+                U
+              </div>
+              {!collapsed && (
+                <div className="min-w-0 flex-1">
+                  <p className="truncate text-sm text-[color:var(--app-text)]">User</p>
+                  <p className="truncate text-[11px] jarvis-faint">Online</p>
+                </div>
               )}
-            </AnimatePresence>
+            </div>
+            <button
+              onClick={() => setCollapsed((prev) => !prev)}
+              className="jarvis-button-ghost mt-3 flex w-full items-center justify-center gap-2 rounded-full py-2 text-xs"
+            >
+              {collapsed ? <ChevronRight className="h-4 w-4" /> : <ChevronLeft className="h-4 w-4" />}
+              {!collapsed && "Collapse"}
+            </button>
           </div>
         </div>
       </motion.aside>
 
-      {/* Main Content */}
-      <main className="flex-1 flex flex-col min-w-0 bg-[#0A0A0F] relative">
-        {/* Subtle dot grid */}
-        <div
-          className="absolute inset-0 pointer-events-none opacity-[0.02]"
-          style={{
-            backgroundImage: `radial-gradient(circle at 1px 1px, white 0.5px, transparent 0)`,
-            backgroundSize: "24px 24px",
-          }}
-        />
-
-        {/* Header */}
-        <header className="h-14 border-b border-white/[0.04] flex items-center justify-between px-6 bg-[#0A0A0F]/90 backdrop-blur-xl z-10 sticky top-0 flex-shrink-0">
-          <div className="flex items-center gap-3">
-            <h1 className="text-sm text-white/70 tracking-wide">
-              {navItems.find((i) => location.pathname.includes(i.path))?.label || "Dashboard"}
-            </h1>
+      <main className="relative z-10 flex min-w-0 flex-1 flex-col">
+        <header className="jarvis-topbar sticky top-0 z-10 flex h-18 items-center justify-between gap-4 px-6">
+          <div>
+            <p className="jarvis-page-kicker">Workspace</p>
+            <div className="flex items-center gap-3">
+              <h1 className="text-lg text-[color:var(--app-text)]">{currentPageLabel}</h1>
+              <span className="hidden text-sm jarvis-muted sm:inline">{currentPageHint}</span>
+            </div>
           </div>
 
-          <div className="flex items-center gap-3">
+          <div className="flex items-center gap-2">
+            <button
+              onClick={() => setCommandOpen(true)}
+              className="jarvis-search hidden px-4 py-2 text-sm md:flex md:min-w-[18rem]"
+            >
+              <Search className="h-4 w-4" />
+              <span className="flex-1 text-left jarvis-muted">Search or jump anywhere...</span>
+              <span className="jarvis-pill accent text-[10px]">
+                <Command className="h-3 w-3" />
+                K
+              </span>
+            </button>
 
-            {/* Search */}
-            <div className="relative group">
-              <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-white/20 z-10" />
-              <input
-                type="text"
-                placeholder="Search..."
-                onFocus={() => setSearchFocused(true)}
-                onBlur={() => setSearchFocused(false)}
-                onClick={() => setCommandOpen(true)}
-                className="bg-white/[0.03] border border-white/[0.06] rounded-xl pl-9 pr-8 py-1.5 text-xs text-white placeholder-white/20 focus:outline-none focus:border-[#0066FF]/30 focus:bg-white/[0.05] transition-all w-52"
-              />
-              <div className="absolute right-2.5 top-1/2 -translate-y-1/2 flex items-center gap-0.5 text-white/15">
-                <Command className="w-3 h-3" />
-                <span className="text-[10px]">K</span>
-              </div>
-            </div>
+            <button
+              onClick={() => setTheme(isDark ? "light" : "dark")}
+              className="jarvis-icon-button h-11 w-11 rounded-full border border-[color:var(--app-border)] bg-[color:var(--app-field)]"
+              title={isDark ? "Switch to light mode" : "Switch to dark mode"}
+            >
+              {isDark ? <SunMedium className="h-4 w-4" /> : <MoonStar className="h-4 w-4" />}
+            </button>
 
-            {/* Notifications */}
-            <button className="relative p-2 text-white/30 hover:text-white/60 transition-colors rounded-xl hover:bg-white/[0.03]">
-              <Bell className="w-4 h-4" />
-              <span className="absolute top-1.5 right-1.5 w-2 h-2 bg-[#00D4FF] rounded-full shadow-[0_0_6px_#00D4FF]" />
+            <button className="jarvis-icon-button h-11 w-11 rounded-full border border-[color:var(--app-border)] bg-[color:var(--app-field)]">
+              <Bell className="h-4 w-4" />
             </button>
           </div>
         </header>
 
-        {/* Page Content */}
-        <div className="flex-1 overflow-hidden relative z-0">
+        <div className="relative flex-1 overflow-hidden">
           <Outlet />
         </div>
       </main>

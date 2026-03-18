@@ -1,6 +1,6 @@
 import React, { useState } from "react";
 import { motion } from "motion/react";
-import { Network, Lock, ArrowRight, AlertCircle } from "lucide-react";
+import { AlertCircle, ArrowRight, Lock, Network } from "lucide-react";
 import { useAuth } from "@/lib/auth";
 
 export function Login() {
@@ -9,69 +9,82 @@ export function Login() {
   const [error, setError] = useState(false);
   const [loading, setLoading] = useState(false);
 
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!pin.trim()) return;
+  const handleSubmit = async (event: React.FormEvent) => {
+    event.preventDefault();
+    if (!pin.trim()) {
+      return;
+    }
     setLoading(true);
     setError(false);
     const ok = await login(pin);
-    if (!ok) setError(true);
+    if (!ok) {
+      setError(true);
+    }
     setLoading(false);
   };
 
   return (
-    <div className="min-h-screen bg-[#0A0A0F] flex items-center justify-center px-4">
-      <div className="absolute inset-0 opacity-[0.015]" style={{ backgroundImage: `radial-gradient(circle at 1px 1px, white 1px, transparent 0)`, backgroundSize: "32px 32px" }} />
-      <div className="absolute inset-0" style={{ background: "radial-gradient(ellipse 600px 400px at 50% 40%, rgba(124,106,239,0.08), transparent)" }} />
-
+    <div className="min-h-screen flex items-center justify-center px-4" style={{ background: "var(--app-bg)" }}>
       <motion.div
-        initial={{ opacity: 0, y: 20 }}
+        initial={{ opacity: 0, y: 16 }}
         animate={{ opacity: 1, y: 0 }}
-        transition={{ duration: 0.6 }}
-        className="relative z-10 w-full max-w-sm"
+        transition={{ duration: 0.5 }}
+        className="jarvis-modal max-w-md p-8"
       >
-        <div className="flex flex-col items-center gap-6 mb-8">
-          <div className="w-16 h-16 rounded-2xl bg-gradient-to-br from-[#0066FF] to-[#00D4FF] flex items-center justify-center shadow-[0_0_40px_rgba(0,212,255,0.3)]">
-            <Network className="w-7 h-7 text-white" />
+        <div className="jarvis-empty-state">
+          <div className="jarvis-empty-icon">
+            <Network className="h-7 w-7" />
           </div>
-          <div className="text-center space-y-1">
-            <h1 className="text-2xl text-white/90 tracking-[0.3em] font-mono">J.A.R.V.I.S</h1>
-            <p className="text-sm text-white/30">Enter your PIN to continue</p>
+          <div className="space-y-2">
+            <p className="jarvis-page-kicker">Private access</p>
+            <h1 className="jarvis-page-title text-center text-3xl tracking-[0.12em]">J.A.R.V.I.S</h1>
+            <p className="jarvis-page-subtitle">Enter your PIN to continue.</p>
           </div>
         </div>
 
-        <form onSubmit={handleSubmit} className="space-y-4">
+        <form onSubmit={handleSubmit} className="mt-8 space-y-4">
           <div className="relative">
-            <Lock className="absolute left-4 top-1/2 -translate-y-1/2 w-4 h-4 text-white/20" />
+            <Lock className="pointer-events-none absolute left-4 top-1/2 h-4 w-4 -translate-y-1/2 jarvis-faint" />
             <input
               type="password"
               value={pin}
-              onChange={(e) => { setPin(e.target.value); setError(false); }}
+              onChange={(event) => {
+                setPin(event.target.value);
+                setError(false);
+              }}
               placeholder="PIN"
               autoFocus
-              className="w-full bg-white/[0.03] border border-white/[0.08] rounded-2xl pl-12 pr-4 py-3.5 text-white text-center text-lg tracking-[0.5em] font-mono placeholder-white/15 focus:outline-none focus:border-[#7C6AEF]/30 focus:bg-white/[0.04] transition-all"
+              className="jarvis-input pl-11 pr-4 py-3.5 text-center text-lg tracking-[0.45em] jarvis-mono"
             />
           </div>
 
           {error && (
-            <motion.div initial={{ opacity: 0, y: -5 }} animate={{ opacity: 1, y: 0 }} className="flex items-center gap-2 px-3 py-2 rounded-xl bg-red-500/10 border border-red-500/15">
-              <AlertCircle className="w-3.5 h-3.5 text-red-400" />
-              <span className="text-[11px] text-red-400">Incorrect PIN</span>
+            <motion.div
+              initial={{ opacity: 0, y: -4 }}
+              animate={{ opacity: 1, y: 0 }}
+              className="jarvis-pill danger w-full justify-center py-3 text-sm"
+            >
+              <AlertCircle className="h-4 w-4" />
+              Incorrect PIN
             </motion.div>
           )}
 
           <motion.button
-            whileTap={{ scale: 0.97 }}
+            whileTap={{ scale: 0.98 }}
             type="submit"
             disabled={loading || !pin.trim()}
-            className="w-full flex items-center justify-center gap-2 py-3.5 rounded-2xl bg-gradient-to-r from-[#7C6AEF] to-[#0066FF] text-white text-sm shadow-[0_0_20px_rgba(124,106,239,0.2)] hover:shadow-[0_0_30px_rgba(124,106,239,0.4)] transition-shadow disabled:opacity-40 disabled:cursor-not-allowed"
+            className="jarvis-button-primary w-full py-3.5 text-sm disabled:cursor-not-allowed disabled:opacity-50"
           >
             {loading ? (
-              <motion.div className="w-4 h-4 border-2 border-white/30 border-t-white rounded-full" animate={{ rotate: 360 }} transition={{ duration: 1, repeat: Infinity, ease: "linear" }} />
+              <motion.div
+                animate={{ rotate: 360 }}
+                transition={{ duration: 1, repeat: Infinity, ease: "linear" }}
+                className="h-4 w-4 rounded-full border-2 border-white/25 border-t-white"
+              />
             ) : (
               <>
-                <span>Unlock</span>
-                <ArrowRight className="w-4 h-4" />
+                Unlock
+                <ArrowRight className="h-4 w-4" />
               </>
             )}
           </motion.button>

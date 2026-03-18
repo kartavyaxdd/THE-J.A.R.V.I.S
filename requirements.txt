@@ -39,3 +39,8 @@ rapidocr-onnxruntime
 # Browser Automation (Tier 4.2)
 playwright>=1.40.0
 playwright-stealth
+
+# Desktop live streaming
+aiortc
+av
+mss

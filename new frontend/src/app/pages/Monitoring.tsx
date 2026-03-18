@@ -60,10 +60,10 @@ function StaticBar({ value, color, label, delay = 0 }: { value: number; color: s
   return (
     <div>
       <div className="flex items-center justify-between mb-1.5">
-        <span className="text-[11px] text-white/50">{label}</span>
-        <span className="text-[11px] text-white/30 font-mono">{value}%</span>
+        <span className="text-[11px] text-[color:var(--app-text-soft)]">{label}</span>
+        <span className="jarvis-mono text-[11px] text-[color:var(--app-text-faint)]">{value}%</span>
       </div>
-      <div className="h-2 bg-white/[0.04] rounded-full overflow-hidden">
+      <div className="h-2 overflow-hidden rounded-full bg-[color:var(--app-surface-quiet)]">
         <motion.div className="h-full rounded-full" style={{ backgroundColor: color }} initial={{ width: 0 }} animate={{ width: `${value}%` }} transition={{ duration: 0.8, delay, ease: "easeOut" }} />
       </div>
     </div>
@@ -77,15 +77,15 @@ function UsageBar({ label, used, limit, color, delay = 0 }: { label: string; use
   return (
     <div className="space-y-2">
       <div className="flex items-center justify-between">
-        <span className="text-[11px] text-white/50">{label}</span>
-        <span className="text-[11px] font-mono" style={{ color: isDanger ? "#FF6B6B" : isWarning ? "#FCC419" : "rgba(255,255,255,0.3)" }}>${used.toFixed(2)} / ${limit.toFixed(2)}</span>
+        <span className="text-[11px] text-[color:var(--app-text-soft)]">{label}</span>
+        <span className="text-[11px] font-mono" style={{ color: isDanger ? "#FF6B6B" : isWarning ? "#FCC419" : "var(--app-text-faint)" }}>${used.toFixed(2)} / ${limit.toFixed(2)}</span>
       </div>
-      <div className="h-2.5 bg-white/[0.04] rounded-full overflow-hidden">
+      <div className="h-2.5 overflow-hidden rounded-full bg-[color:var(--app-surface-quiet)]">
         <motion.div className="h-full rounded-full" style={{ backgroundColor: isDanger ? "#FF6B6B" : isWarning ? "#FCC419" : color }} initial={{ width: 0 }} animate={{ width: `${pct}%` }} transition={{ duration: 0.8, delay, ease: "easeOut" }} />
       </div>
       <div className="flex items-center justify-between">
-        <span className="text-[9px] text-white/15">{pct.toFixed(1)}% used</span>
-        <span className="text-[9px] text-white/15">${(limit - used).toFixed(2)} remaining</span>
+        <span className="text-[9px] text-[color:var(--app-text-faint)]">{pct.toFixed(1)}% used</span>
+        <span className="text-[9px] text-[color:var(--app-text-faint)]">${(limit - used).toFixed(2)} remaining</span>
       </div>
     </div>
   );
@@ -243,7 +243,18 @@ export function Monitoring() {
   const monthUsage = costControls?.month_usage ?? 0;
 
   return (
-    <div className="h-full overflow-y-auto p-5 space-y-4">
+    <div className="jarvis-page h-full overflow-y-auto space-y-5">
+      <div className="jarvis-page-header">
+        <div>
+          <p className="jarvis-page-kicker">Systems</p>
+          <h1 className="jarvis-page-title">Monitoring</h1>
+          <p className="jarvis-page-subtitle">Soul state, usage, cost controls, reminders, and skills in one calmer control surface.</p>
+        </div>
+        <div className="flex items-center gap-2">
+          <span className="jarvis-pill accent">{sessionRequests} live requests</span>
+          <span className="jarvis-pill">{goals.length} active goals</span>
+        </div>
+      </div>
       {/* ═══ Row 1: Token Usage + Soul State ═══ */}
       <div className="grid grid-cols-2 gap-4">
         <GlassCard delay={0} className="p-4">

@@ -40,6 +40,7 @@ class DraftManager:
         if self._initialized:
             return
         self._drafts: Dict[str, Dict] = {}  # session_id -> draft data
+        self._create_observers = []
         self._load()
         self._initialized = True
         logger.info("DraftManager initialized")
@@ -168,8 +169,19 @@ class DraftManager:
         
         self._save()
         logger.info(f"Created draft {draft_id} for session {session_id}")
+        draft_payload = {"id": draft_id, **self._drafts[draft_id]}
+        for observer in list(self._create_observers):
+            try:
+                observer(draft_payload)
+            except Exception as e:
+                logger.debug(f"Draft observer failed for {draft_id}: {e}")
         
         return draft_id
+
+    def add_create_observer(self, callback):
+        """Register a callback invoked after a draft is created."""
+        if callback and callback not in self._create_observers:
+            self._create_observers.append(callback)
     
     def get_draft(self, session_id: str) -> Optional[Dict]:
         """Get the most recent draft for a session."""

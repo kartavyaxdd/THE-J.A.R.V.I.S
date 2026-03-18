@@ -27,14 +27,17 @@ function Toggle({ enabled, onChange, color = "#00D4FF" }: ToggleProps) {
   return (
     <button
       onClick={onChange}
-      className="relative w-10 h-5 rounded-full transition-all duration-200"
-      style={{ backgroundColor: enabled ? `${color}30` : "rgba(255,255,255,0.06)" }}
+      className="relative h-6 w-11 rounded-full border transition-all duration-200"
+      style={{
+        borderColor: enabled ? `${color}25` : "var(--app-border)",
+        backgroundColor: enabled ? `${color}20` : "var(--app-surface-quiet)",
+      }}
     >
       <motion.div
-        animate={{ x: enabled ? 20 : 2 }}
+        animate={{ x: enabled ? 21 : 3 }}
         transition={{ duration: 0.2 }}
-        className="absolute top-0.5 w-4 h-4 rounded-full"
-        style={{ backgroundColor: enabled ? color : "rgba(255,255,255,0.3)" }}
+        className="absolute top-0.5 h-5 w-5 rounded-full shadow-[var(--app-shadow-sm)]"
+        style={{ backgroundColor: enabled ? color : "var(--app-text-faint)" }}
       />
     </button>
   );
@@ -51,10 +54,10 @@ function SelectField({ value, options, onChange }: SelectProps) {
     <select
       value={value}
       onChange={(e) => onChange(e.target.value)}
-      className="bg-white/[0.03] border border-white/[0.06] rounded-lg px-3 py-1.5 text-[11px] text-white focus:outline-none focus:border-[#00D4FF]/20 appearance-none cursor-pointer"
+      className="jarvis-select cursor-pointer rounded-full px-3 py-2 text-[11px]"
     >
       {options.map((o) => (
-        <option key={o.value} value={o.value} className="bg-[#0A0A0F] text-white">
+        <option key={o.value} value={o.value}>
           {o.label}
         </option>
       ))}
@@ -78,7 +81,7 @@ function InputField({ value, type = "text", min, max, onChange }: InputProps) {
       min={min}
       max={max}
       onChange={(e) => onChange(e.target.value)}
-      className="w-28 bg-white/[0.03] border border-white/[0.06] rounded-lg px-3 py-1.5 text-[11px] text-white focus:outline-none focus:border-[#00D4FF]/20"
+      className="jarvis-input w-28 rounded-full px-3 py-2 text-[11px]"
     />
   );
 }
@@ -200,8 +203,8 @@ export function Settings() {
 
   if (loading) {
     return (
-      <div className="h-full flex items-center justify-center">
-        <p className="text-sm text-white/20">Loading settings...</p>
+      <div className="flex h-full items-center justify-center">
+        <p className="text-sm text-[color:var(--app-text-faint)]">Loading settings...</p>
       </div>
     );
   }
@@ -245,34 +248,37 @@ export function Settings() {
   ];
 
   return (
-    <div className="h-full overflow-y-auto p-6">
-      <div className="max-w-2xl mx-auto space-y-6">
-        <motion.div initial={{ opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }} className="space-y-1">
+    <div className="jarvis-page h-full overflow-y-auto">
+      <div className="mx-auto max-w-3xl space-y-6">
+        <motion.div initial={{ opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }} className="jarvis-page-header">
+          <div>
+            <p className="jarvis-page-kicker">Preferences</p>
+            <h2 className="jarvis-page-title">Settings</h2>
+            <p className="jarvis-page-subtitle">Configure J.A.R.V.I.S system behavior, voice defaults, and local shell options.</p>
+          </div>
           <div className="flex items-center gap-3">
-            <h2 className="text-lg text-white/80 tracking-wide">Settings</h2>
             {saved && (
-              <motion.span initial={{ opacity: 0 }} animate={{ opacity: 1 }} className="text-[10px] text-[#4ECDC4]">
+              <motion.span initial={{ opacity: 0 }} animate={{ opacity: 1 }} className="jarvis-pill success">
                 Saved
               </motion.span>
             )}
           </div>
-          <p className="text-xs text-white/30">Configure JARVIS system preferences</p>
         </motion.div>
 
         {sections.map((section, si) => (
           <GlassCard key={section.title} delay={si * 0.1} className="overflow-hidden">
-            <div className="p-4 border-b border-white/[0.04] flex items-center gap-3">
+            <div className="flex items-center gap-3 border-b p-4" style={{ borderColor: "var(--app-border)" }}>
               <div className="w-8 h-8 rounded-xl flex items-center justify-center" style={{ backgroundColor: `${section.color}12` }}>
                 <section.icon className="w-4 h-4" style={{ color: section.color }} />
               </div>
-              <span className="text-sm text-white/70">{section.title}</span>
+              <span className="text-sm text-[color:var(--app-text)]">{section.title}</span>
             </div>
-            <div className="divide-y divide-white/[0.03]">
+            <div className="divide-y" style={{ borderColor: "var(--app-border)" }}>
               {section.items.map((item: any) => (
-                <div key={item.key} className="flex items-center justify-between px-4 py-3.5 hover:bg-white/[0.015] transition-colors">
+                <div key={item.key} className="flex items-center justify-between px-4 py-3.5 transition-colors hover:bg-[color:var(--app-surface-quiet)]">
                   <div className="space-y-0.5">
-                    <p className="text-xs text-white/70">{item.label}</p>
-                    <p className="text-[11px] text-white/25">{item.desc}</p>
+                    <p className="text-xs text-[color:var(--app-text)]">{item.label}</p>
+                    <p className="text-[11px] text-[color:var(--app-text-soft)]">{item.desc}</p>
                   </div>
                   {item.type === "toggle" ? (
                     <Toggle enabled={!!settings[item.key]} onChange={() => toggleBool(item.key)} color={item.color} />

@@ -2,80 +2,137 @@
 
 :root {
   --font-size: 16px;
-  --background: #ffffff;
-  --foreground: oklch(0.145 0 0);
+  --background: #f6f4ef;
+  --foreground: #181d24;
   --card: #ffffff;
-  --card-foreground: oklch(0.145 0 0);
-  --popover: oklch(1 0 0);
-  --popover-foreground: oklch(0.145 0 0);
-  --primary: #030213;
-  --primary-foreground: oklch(1 0 0);
-  --secondary: oklch(0.95 0.0058 264.53);
-  --secondary-foreground: #030213;
-  --muted: #ececf0;
-  --muted-foreground: #717182;
-  --accent: #e9ebef;
-  --accent-foreground: #030213;
-  --destructive: #d4183d;
+  --card-foreground: #181d24;
+  --popover: #ffffff;
+  --popover-foreground: #181d24;
+  --primary: #4f6cf7;
+  --primary-foreground: #ffffff;
+  --secondary: #eceae4;
+  --secondary-foreground: #233040;
+  --muted: #f0eee8;
+  --muted-foreground: #687587;
+  --accent: #e7edf8;
+  --accent-foreground: #1d2a39;
+  --destructive: #c95b51;
   --destructive-foreground: #ffffff;
-  --border: rgba(0, 0, 0, 0.1);
-  --input: transparent;
-  --input-background: #f3f3f5;
-  --switch-background: #cbced4;
+  --border: rgba(24, 29, 36, 0.09);
+  --input: rgba(255, 255, 255, 0.8);
+  --input-background: rgba(255, 255, 255, 0.78);
+  --switch-background: #ccd4e2;
   --font-weight-medium: 500;
   --font-weight-normal: 400;
-  --ring: oklch(0.708 0 0);
-  --chart-1: oklch(0.646 0.222 41.116);
-  --chart-2: oklch(0.6 0.118 184.704);
-  --chart-3: oklch(0.398 0.07 227.392);
-  --chart-4: oklch(0.828 0.189 84.429);
-  --chart-5: oklch(0.769 0.188 70.08);
-  --radius: 0.625rem;
-  --sidebar: oklch(0.985 0 0);
-  --sidebar-foreground: oklch(0.145 0 0);
-  --sidebar-primary: #030213;
-  --sidebar-primary-foreground: oklch(0.985 0 0);
-  --sidebar-accent: oklch(0.97 0 0);
-  --sidebar-accent-foreground: oklch(0.205 0 0);
-  --sidebar-border: oklch(0.922 0 0);
-  --sidebar-ring: oklch(0.708 0 0);
+  --ring: #7b90ff;
+  --chart-1: #5573ff;
+  --chart-2: #58a6a0;
+  --chart-3: #d88946;
+  --chart-4: #c45e7d;
+  --chart-5: #8a7cf1;
+  --radius: 1rem;
+  --sidebar: rgba(255, 255, 255, 0.72);
+  --sidebar-foreground: #1c2128;
+  --sidebar-primary: #131922;
+  --sidebar-primary-foreground: #ffffff;
+  --sidebar-accent: rgba(79, 108, 247, 0.08);
+  --sidebar-accent-foreground: #1f2a38;
+  --sidebar-border: rgba(24, 29, 36, 0.08);
+  --sidebar-ring: #7b90ff;
+
+  --app-bg: #f6f4ef;
+  --app-bg-strong: #efebe4;
+  --app-surface: rgba(255, 255, 255, 0.82);
+  --app-surface-quiet: rgba(255, 255, 255, 0.58);
+  --app-surface-strong: #ffffff;
+  --app-surface-inverse: #171c23;
+  --app-sidebar: rgba(255, 255, 255, 0.78);
+  --app-topbar: rgba(255, 255, 255, 0.74);
+  --app-border: rgba(24, 29, 36, 0.08);
+  --app-border-strong: rgba(24, 29, 36, 0.14);
+  --app-shadow-sm: 0 8px 20px rgba(17, 24, 39, 0.05);
+  --app-shadow-md: 0 20px 48px rgba(17, 24, 39, 0.08);
+  --app-shadow-lg: 0 36px 90px rgba(17, 24, 39, 0.12);
+  --app-text: #171c23;
+  --app-text-soft: #536173;
+  --app-text-faint: #8a95a5;
+  --app-accent: #4f6cf7;
+  --app-accent-soft: rgba(79, 108, 247, 0.12);
+  --app-accent-strong: #3654ee;
+  --app-success: #2f9d68;
+  --app-warning: #c98c35;
+  --app-danger: #c75f56;
+  --app-field: rgba(255, 255, 255, 0.84);
+  --app-field-hover: rgba(255, 255, 255, 0.94);
+  --app-overlay: rgba(244, 240, 232, 0.8);
+  --app-hero-1: rgba(126, 156, 255, 0.2);
+  --app-hero-2: rgba(208, 226, 255, 0.64);
+  --app-hero-3: rgba(255, 255, 255, 0.84);
 }
 
 .dark {
-  --background: oklch(0.145 0 0);
-  --foreground: oklch(0.985 0 0);
-  --card: oklch(0.145 0 0);
-  --card-foreground: oklch(0.985 0 0);
-  --popover: oklch(0.145 0 0);
-  --popover-foreground: oklch(0.985 0 0);
-  --primary: oklch(0.985 0 0);
-  --primary-foreground: oklch(0.205 0 0);
-  --secondary: oklch(0.269 0 0);
-  --secondary-foreground: oklch(0.985 0 0);
-  --muted: oklch(0.269 0 0);
-  --muted-foreground: oklch(0.708 0 0);
-  --accent: oklch(0.269 0 0);
-  --accent-foreground: oklch(0.985 0 0);
-  --destructive: oklch(0.396 0.141 25.723);
-  --destructive-foreground: oklch(0.637 0.237 25.331);
-  --border: oklch(0.269 0 0);
-  --input: oklch(0.269 0 0);
-  --ring: oklch(0.439 0 0);
-  --font-weight-medium: 500;
-  --font-weight-normal: 400;
-  --chart-1: oklch(0.488 0.243 264.376);
-  --chart-2: oklch(0.696 0.17 162.48);
-  --chart-3: oklch(0.769 0.188 70.08);
-  --chart-4: oklch(0.627 0.265 303.9);
-  --chart-5: oklch(0.645 0.246 16.439);
-  --sidebar: oklch(0.205 0 0);
-  --sidebar-foreground: oklch(0.985 0 0);
-  --sidebar-primary: oklch(0.488 0.243 264.376);
-  --sidebar-primary-foreground: oklch(0.985 0 0);
-  --sidebar-accent: oklch(0.269 0 0);
-  --sidebar-accent-foreground: oklch(0.985 0 0);
-  --sidebar-border: oklch(0.269 0 0);
-  --sidebar-ring: oklch(0.439 0 0);
+  --background: #101318;
+  --foreground: #edf2f7;
+  --card: #151922;
+  --card-foreground: #edf2f7;
+  --popover: #171b24;
+  --popover-foreground: #edf2f7;
+  --primary: #8fa6ff;
+  --primary-foreground: #0f1319;
+  --secondary: #1b2029;
+  --secondary-foreground: #e7edf6;
+  --muted: #171c24;
+  --muted-foreground: #9aa6b8;
+  --accent: #1c2330;
+  --accent-foreground: #edf2f7;
+  --destructive: #ff8d85;
+  --destructive-foreground: #150f0f;
+  --border: rgba(229, 237, 248, 0.08);
+  --input: rgba(21, 25, 34, 0.8);
+  --ring: #8fa6ff;
+  --switch-background: #2d3644;
+  --chart-1: #90a8ff;
+  --chart-2: #70b9b2;
+  --chart-3: #f2b16b;
+  --chart-4: #f08aa8;
+  --chart-5: #ac9cff;
+  --sidebar: rgba(16, 19, 24, 0.88);
+  --sidebar-foreground: #edf2f7;
+  --sidebar-primary: #edf2f7;
+  --sidebar-primary-foreground: #0f1319;
+  --sidebar-accent: rgba(143, 166, 255, 0.12);
+  --sidebar-accent-foreground: #edf2f7;
+  --sidebar-border: rgba(229, 237, 248, 0.08);
+  --sidebar-ring: #8fa6ff;
+
+  --app-bg: #101318;
+  --app-bg-strong: #0d1015;
+  --app-surface: rgba(21, 25, 34, 0.9);
+  --app-surface-quiet: rgba(24, 30, 40, 0.7);
+  --app-surface-strong: #151922;
+  --app-surface-inverse: #f6f8fb;
+  --app-sidebar: rgba(16, 19, 24, 0.84);
+  --app-topbar: rgba(16, 19, 24, 0.82);
+  --app-border: rgba(229, 237, 248, 0.08);
+  --app-border-strong: rgba(229, 237, 248, 0.14);
+  --app-shadow-sm: 0 12px 24px rgba(0, 0, 0, 0.24);
+  --app-shadow-md: 0 28px 60px rgba(0, 0, 0, 0.28);
+  --app-shadow-lg: 0 36px 100px rgba(0, 0, 0, 0.38);
+  --app-text: #edf2f7;
+  --app-text-soft: #b7c0cf;
+  --app-text-faint: #7b8796;
+  --app-accent: #8fa6ff;
+  --app-accent-soft: rgba(143, 166, 255, 0.14);
+  --app-accent-strong: #aabaff;
+  --app-success: #58c690;
+  --app-warning: #e4a85f;
+  --app-danger: #f08a80;
+  --app-field: rgba(23, 27, 36, 0.9);
+  --app-field-hover: rgba(28, 34, 46, 0.96);
+  --app-overlay: rgba(9, 12, 16, 0.72);
+  --app-hero-1: rgba(132, 158, 255, 0.22);
+  --app-hero-2: rgba(35, 45, 70, 0.58);
+  --app-hero-3: rgba(18, 21, 27, 0.1);
 }
 
 @theme inline {
@@ -117,69 +174,612 @@
   --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
   --color-sidebar-border: var(--sidebar-border);
   --color-sidebar-ring: var(--sidebar-ring);
-  --font-sans: "Inter", sans-serif;
-  --font-mono: "JetBrains Mono", monospace;
+  --font-sans: "SF Pro Display", -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", sans-serif;
+  --font-mono: "SF Mono", "JetBrains Mono", ui-monospace, monospace;
 }
 
 @layer base {
   * {
-    @apply border-border outline-ring/50;
+    @apply border-border outline-ring/40;
   }
 
-  body {
-    @apply bg-background text-foreground;
+  html,
+  body,
+  #root {
+    min-height: 100%;
   }
-
-  /**
-  * Default typography styles for HTML elements (h1-h4, p, label, button, input).
-  * These are in @layer base, so Tailwind utility classes (like text-sm, text-lg) automatically override them.
-  */
 
   html {
     font-size: var(--font-size);
   }
 
+  body {
+    @apply bg-background text-foreground;
+    font-family: var(--font-sans);
+    background:
+      radial-gradient(circle at top left, var(--app-hero-1), transparent 32%),
+      radial-gradient(circle at top right, var(--app-hero-2), transparent 34%),
+      linear-gradient(180deg, var(--app-bg) 0%, var(--app-bg-strong) 100%);
+    color: var(--app-text);
+  }
+
+  body::before {
+    content: "";
+    position: fixed;
+    inset: 0;
+    pointer-events: none;
+    background:
+      linear-gradient(120deg, rgba(255, 255, 255, 0.26), transparent 22%, transparent 78%, rgba(255, 255, 255, 0.12)),
+      radial-gradient(circle at 25% 20%, rgba(255, 255, 255, 0.28), transparent 24%);
+    opacity: 0.38;
+    mix-blend-mode: screen;
+    z-index: -2;
+  }
+
+  .dark body::before {
+    opacity: 0.14;
+  }
+
   h1 {
     font-size: var(--text-2xl);
-    font-weight: var(--font-weight-medium);
-    line-height: 1.5;
+    font-weight: 600;
+    line-height: 1.2;
+    letter-spacing: -0.03em;
   }
 
   h2 {
     font-size: var(--text-xl);
-    font-weight: var(--font-weight-medium);
-    line-height: 1.5;
+    font-weight: 600;
+    line-height: 1.25;
+    letter-spacing: -0.02em;
   }
 
   h3 {
     font-size: var(--text-lg);
-    font-weight: var(--font-weight-medium);
-    line-height: 1.5;
+    font-weight: 600;
+    line-height: 1.35;
+    letter-spacing: -0.01em;
   }
 
-  h4 {
-    font-size: var(--text-base);
-    font-weight: var(--font-weight-medium);
-    line-height: 1.5;
-  }
-
-  label {
-    font-size: var(--text-base);
-    font-weight: var(--font-weight-medium);
-    line-height: 1.5;
-  }
-
+  h4,
+  label,
   button {
     font-size: var(--text-base);
     font-weight: var(--font-weight-medium);
-    line-height: 1.5;
+    line-height: 1.35;
   }
 
-  input {
+  input,
+  textarea,
+  select {
     font-size: var(--text-base);
     font-weight: var(--font-weight-normal);
-    line-height: 1.5;
+    line-height: 1.4;
   }
+
+  ::selection {
+    background: color-mix(in srgb, var(--app-accent) 22%, transparent);
+  }
+}
+
+.jarvis-shell {
+  position: relative;
+  min-height: 100vh;
+  background: transparent;
+  color: var(--app-text);
+}
+
+.jarvis-shell::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background:
+    radial-gradient(circle at 1px 1px, color-mix(in srgb, var(--app-text-faint) 12%, transparent) 0.8px, transparent 0);
+  background-size: 30px 30px;
+  opacity: 0.12;
+  mask-image: linear-gradient(180deg, rgba(0, 0, 0, 0.2), transparent 70%);
+}
+
+.jarvis-page {
+  height: 100%;
+  overflow-y: auto;
+  padding: 1.5rem;
+  color: var(--app-text);
+}
+
+.jarvis-page-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 1rem;
+}
+
+.jarvis-page-kicker {
+  color: var(--app-text-faint);
+  font-size: 0.72rem;
+  font-weight: 600;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+}
+
+.jarvis-page-title {
+  color: var(--app-text);
+}
+
+.jarvis-page-subtitle {
+  color: var(--app-text-soft);
+  font-size: 0.92rem;
+}
+
+.jarvis-muted {
+  color: var(--app-text-soft);
+}
+
+.jarvis-faint {
+  color: var(--app-text-faint);
+}
+
+.jarvis-mono {
+  font-family: var(--font-mono);
+}
+
+.jarvis-surface,
+.jarvis-surface-quiet,
+.jarvis-surface-strong {
+  border: 1px solid var(--app-border);
+  border-radius: 1.5rem;
+  box-shadow: var(--app-shadow-sm);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+}
+
+.jarvis-surface {
+  background: var(--app-surface);
+}
+
+.jarvis-surface-quiet {
+  background: var(--app-surface-quiet);
+}
+
+.jarvis-surface-strong {
+  background: var(--app-surface-strong);
+  box-shadow: var(--app-shadow-md);
+}
+
+.jarvis-surface-hover {
+  transition:
+    background-color 180ms ease,
+    border-color 180ms ease,
+    transform 180ms ease,
+    box-shadow 180ms ease;
+}
+
+.jarvis-surface-hover:hover {
+  background: color-mix(in srgb, var(--app-surface-strong) 90%, var(--app-accent-soft));
+  border-color: var(--app-border-strong);
+  transform: translateY(-1px);
+  box-shadow: var(--app-shadow-md);
+}
+
+.jarvis-card-divider {
+  border-color: var(--app-border);
+}
+
+.jarvis-stat-value {
+  color: var(--app-text);
+  font-size: clamp(1.35rem, 2vw, 2rem);
+  font-weight: 600;
+  letter-spacing: -0.04em;
+}
+
+.jarvis-stat-caption {
+  color: var(--app-text-faint);
+  font-size: 0.7rem;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+}
+
+.jarvis-input,
+.jarvis-select,
+.jarvis-textarea {
+  width: 100%;
+  border: 1px solid var(--app-border);
+  background: var(--app-field);
+  color: var(--app-text);
+  border-radius: 1rem;
+  transition:
+    border-color 180ms ease,
+    background-color 180ms ease,
+    box-shadow 180ms ease;
+}
+
+.jarvis-input::placeholder,
+.jarvis-textarea::placeholder {
+  color: var(--app-text-faint);
+}
+
+.jarvis-input:focus,
+.jarvis-select:focus,
+.jarvis-textarea:focus {
+  outline: none;
+  border-color: color-mix(in srgb, var(--app-accent) 50%, transparent);
+  background: var(--app-field-hover);
+  box-shadow: 0 0 0 4px color-mix(in srgb, var(--app-accent) 14%, transparent);
+}
+
+.jarvis-button-primary,
+.jarvis-button-secondary,
+.jarvis-button-ghost,
+.jarvis-button-danger,
+.jarvis-icon-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.5rem;
+  border-radius: 999px;
+  transition:
+    background-color 180ms ease,
+    border-color 180ms ease,
+    color 180ms ease,
+    transform 180ms ease,
+    box-shadow 180ms ease;
+}
+
+.jarvis-button-primary {
+  background: var(--app-accent);
+  color: #ffffff;
+  box-shadow: 0 14px 28px color-mix(in srgb, var(--app-accent) 25%, transparent);
+}
+
+.jarvis-button-primary:hover {
+  background: var(--app-accent-strong);
+  transform: translateY(-1px);
+}
+
+.jarvis-button-secondary {
+  background: var(--app-surface-quiet);
+  color: var(--app-text);
+  border: 1px solid var(--app-border);
+}
+
+.jarvis-button-secondary:hover {
+  background: var(--app-surface);
+  border-color: var(--app-border-strong);
+}
+
+.jarvis-button-ghost,
+.jarvis-icon-button {
+  color: var(--app-text-soft);
+  border: 1px solid transparent;
+  background: transparent;
+}
+
+.jarvis-button-ghost:hover,
+.jarvis-icon-button:hover {
+  background: var(--app-accent-soft);
+  color: var(--app-accent);
+}
+
+.jarvis-button-danger {
+  background: color-mix(in srgb, var(--app-danger) 14%, transparent);
+  color: var(--app-danger);
+  border: 1px solid color-mix(in srgb, var(--app-danger) 22%, transparent);
+}
+
+.jarvis-button-danger:hover {
+  background: color-mix(in srgb, var(--app-danger) 18%, transparent);
+}
+
+.jarvis-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  padding: 0.55rem 0.9rem;
+  border-radius: 999px;
+  border: 1px solid var(--app-border);
+  background: var(--app-surface-quiet);
+  color: var(--app-text-soft);
+  font-size: 0.78rem;
+  transition:
+    color 180ms ease,
+    border-color 180ms ease,
+    background-color 180ms ease,
+    transform 180ms ease;
+}
+
+.jarvis-chip:hover {
+  color: var(--app-text);
+  background: var(--app-surface);
+  border-color: var(--app-border-strong);
+  transform: translateY(-1px);
+}
+
+.jarvis-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  padding: 0.28rem 0.62rem;
+  border-radius: 999px;
+  font-size: 0.68rem;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+}
+
+.jarvis-pill.accent {
+  background: var(--app-accent-soft);
+  color: var(--app-accent);
+}
+
+.jarvis-pill.success {
+  background: color-mix(in srgb, var(--app-success) 14%, transparent);
+  color: var(--app-success);
+}
+
+.jarvis-pill.warning {
+  background: color-mix(in srgb, var(--app-warning) 16%, transparent);
+  color: var(--app-warning);
+}
+
+.jarvis-pill.danger {
+  background: color-mix(in srgb, var(--app-danger) 14%, transparent);
+  color: var(--app-danger);
+}
+
+.jarvis-progress {
+  height: 0.5rem;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--app-text) 7%, transparent);
+  overflow: hidden;
+}
+
+.jarvis-progress > span {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: linear-gradient(90deg, var(--app-accent), color-mix(in srgb, var(--app-accent) 75%, #ffffff));
+}
+
+.jarvis-tab-switch {
+  display: inline-flex;
+  gap: 0.35rem;
+  padding: 0.28rem;
+  border-radius: 999px;
+  border: 1px solid var(--app-border);
+  background: var(--app-surface-quiet);
+}
+
+.jarvis-tab-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  border-radius: 999px;
+  padding: 0.48rem 0.8rem;
+  color: var(--app-text-faint);
+  font-size: 0.78rem;
+  transition: background-color 180ms ease, color 180ms ease;
+}
+
+.jarvis-tab-button.is-active {
+  background: var(--app-surface);
+  color: var(--app-text);
+  box-shadow: var(--app-shadow-sm);
+}
+
+.jarvis-list-row {
+  border-radius: 1rem;
+  border: 1px solid transparent;
+  transition: background-color 180ms ease, border-color 180ms ease;
+}
+
+.jarvis-list-row:hover {
+  background: color-mix(in srgb, var(--app-surface-quiet) 80%, transparent);
+  border-color: var(--app-border);
+}
+
+html:not(.dark) .text-white {
+  color: var(--app-text);
+}
+
+html:not(.dark) .text-white\/80,
+html:not(.dark) .text-white\/70 {
+  color: var(--app-text);
+}
+
+html:not(.dark) .text-white\/60,
+html:not(.dark) .text-white\/50,
+html:not(.dark) .text-white\/40 {
+  color: var(--app-text-soft);
+}
+
+html:not(.dark) .text-white\/30,
+html:not(.dark) .text-white\/25,
+html:not(.dark) .text-white\/20,
+html:not(.dark) .text-white\/15,
+html:not(.dark) .text-white\/10,
+html:not(.dark) .placeholder\:text-white\/15::placeholder,
+html:not(.dark) .placeholder\:text-white\/20::placeholder {
+  color: var(--app-text-faint);
+}
+
+html:not(.dark) .bg-white\/\[0\.06\],
+html:not(.dark) .bg-white\/\[0\.05\],
+html:not(.dark) .bg-white\/\[0\.04\],
+html:not(.dark) .bg-white\/\[0\.03\],
+html:not(.dark) .bg-white\/\[0\.015\] {
+  background: var(--app-surface-quiet);
+}
+
+html:not(.dark) .hover\:bg-white\/\[0\.06\]:hover,
+html:not(.dark) .hover\:bg-white\/\[0\.05\]:hover,
+html:not(.dark) .hover\:bg-white\/\[0\.04\]:hover,
+html:not(.dark) .hover\:bg-white\/\[0\.03\]:hover,
+html:not(.dark) .hover\:bg-white\/\[0\.02\]:hover,
+html:not(.dark) .hover\:bg-white\/\[0\.015\]:hover {
+  background: var(--app-surface);
+}
+
+html:not(.dark) .border-white\/\[0\.06\],
+html:not(.dark) .border-white\/\[0\.04\],
+html:not(.dark) .border-white\/\[0\.03\] {
+  border-color: var(--app-border);
+}
+
+html:not(.dark) .divide-white\/\[0\.03\] > :not([hidden]) ~ :not([hidden]),
+html:not(.dark) .divide-white\/\[0\.04\] > :not([hidden]) ~ :not([hidden]) {
+  border-color: var(--app-border);
+}
+
+html:not(.dark) .bg-\[\#0A0A0F\],
+html:not(.dark) .bg-\[\#0A0A0F\]\/90 {
+  background: var(--app-surface-strong);
+}
+
+.jarvis-empty-state {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 1rem;
+  text-align: center;
+}
+
+.jarvis-empty-icon {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 3.75rem;
+  height: 3.75rem;
+  border-radius: 1.5rem;
+  background: linear-gradient(180deg, color-mix(in srgb, var(--app-accent) 12%, transparent), color-mix(in srgb, var(--app-accent) 6%, transparent));
+  border: 1px solid color-mix(in srgb, var(--app-accent) 16%, transparent);
+  color: var(--app-accent);
+  box-shadow: var(--app-shadow-sm);
+}
+
+.jarvis-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  background: color-mix(in srgb, var(--app-overlay) 88%, transparent);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+}
+
+.jarvis-modal {
+  width: 100%;
+  max-width: 40rem;
+  border-radius: 1.6rem;
+  border: 1px solid var(--app-border);
+  background: color-mix(in srgb, var(--app-surface-strong) 94%, transparent);
+  box-shadow: var(--app-shadow-lg);
+  color: var(--app-text);
+}
+
+.jarvis-scroll::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+
+.jarvis-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.jarvis-scroll::-webkit-scrollbar-thumb {
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--app-text-faint) 36%, transparent);
+  border: 3px solid transparent;
+  background-clip: padding-box;
+}
+
+.jarvis-sidebar {
+  background: var(--app-sidebar);
+  border-right: 1px solid var(--app-border);
+  backdrop-filter: blur(24px);
+  -webkit-backdrop-filter: blur(24px);
+}
+
+.jarvis-sidebar-item {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 0.85rem;
+  width: 100%;
+  border-radius: 1rem;
+  color: var(--app-text-soft);
+  transition:
+    background-color 180ms ease,
+    color 180ms ease,
+    transform 180ms ease;
+}
+
+.jarvis-sidebar-item:hover {
+  background: color-mix(in srgb, var(--app-accent) 8%, transparent);
+  color: var(--app-text);
+}
+
+.jarvis-sidebar-item.active {
+  background: color-mix(in srgb, var(--app-accent) 11%, var(--app-surface-strong));
+  color: var(--app-text);
+  box-shadow: var(--app-shadow-sm);
+}
+
+.jarvis-sidebar-item.active::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  border: 1px solid color-mix(in srgb, var(--app-accent) 22%, transparent);
+  pointer-events: none;
+}
+
+.jarvis-topbar {
+  background: var(--app-topbar);
+  border-bottom: 1px solid var(--app-border);
+  backdrop-filter: blur(24px);
+  -webkit-backdrop-filter: blur(24px);
+}
+
+.jarvis-search {
+  display: flex;
+  align-items: center;
+  gap: 0.65rem;
+  border-radius: 999px;
+  border: 1px solid var(--app-border);
+  background: var(--app-field);
+  color: var(--app-text-soft);
+  transition: border-color 180ms ease, background-color 180ms ease, box-shadow 180ms ease;
+}
+
+.jarvis-search:focus-within {
+  border-color: color-mix(in srgb, var(--app-accent) 44%, transparent);
+  background: var(--app-field-hover);
+  box-shadow: 0 0 0 4px color-mix(in srgb, var(--app-accent) 10%, transparent);
+}
+
+.jarvis-command-surface {
+  width: 100%;
+  max-width: 42rem;
+  border-radius: 1.75rem;
+  border: 1px solid var(--app-border);
+  background: color-mix(in srgb, var(--app-surface-strong) 94%, transparent);
+  box-shadow: var(--app-shadow-lg);
+  backdrop-filter: blur(26px);
+  -webkit-backdrop-filter: blur(26px);
+}
+
+.jarvis-command-item {
+  border-radius: 1rem;
+  border: 1px solid transparent;
+  background: transparent;
+  transition:
+    background-color 180ms ease,
+    border-color 180ms ease,
+    transform 180ms ease;
+}
+
+.jarvis-command-item:hover {
+  background: color-mix(in srgb, var(--app-accent) 7%, var(--app-surface-quiet));
+  border-color: var(--app-border);
+  transform: translateY(-1px);
 }
 
 .jarvis-chat-orb {
@@ -190,330 +790,258 @@
 
 .jarvis-chat-orb--welcome {
   left: 50%;
-  top: 48%;
+  top: 42%;
   transform: translate(-50%, -50%);
 }
 
 .jarvis-chat-orb--thread {
   left: 50%;
-  top: 0.75rem;
+  top: 1.25rem;
   transform: translateX(-50%);
 }
 
 .jarvis-orb {
-  --orb-size: clamp(18rem, 36vw, 30rem);
+  --orb-size: clamp(30rem, 58vw, 50rem);
   position: relative;
   width: var(--orb-size);
-  height: calc(var(--orb-size) * 1.02);
+  height: calc(var(--orb-size) * 0.62);
   isolation: isolate;
-  filter: saturate(1.02);
-}
-
-.jarvis-orb::before,
-.jarvis-orb::after {
-  content: "";
-  position: absolute;
-  pointer-events: none;
-}
-
-.jarvis-orb::before {
-  inset: -8% -10% 8%;
-  border-radius: 50%;
-  background:
-    radial-gradient(circle at 50% 44%, var(--orb-wash), transparent 34%),
-    radial-gradient(circle at 50% 62%, rgba(255, 255, 255, 0.05), transparent 52%),
-    radial-gradient(circle at 50% 54%, var(--orb-glow), transparent 66%);
-  filter: blur(58px);
-  opacity: 0.78;
-}
-
-.jarvis-orb::after {
-  left: 24%;
-  right: 24%;
-  bottom: 2%;
-  height: 14%;
-  border-radius: 50%;
-  background: radial-gradient(circle at center, var(--orb-shadow), transparent 72%);
-  filter: blur(20px);
-  opacity: 0.52;
-}
-
-.jarvis-orb.is-hero {
-  --orb-size: clamp(19rem, 38vw, 31rem);
-  opacity: 0.92;
-}
-
-.jarvis-orb.is-ambient {
-  --orb-size: clamp(13.5rem, 24vw, 18rem);
-  opacity: 0.54;
-  filter: saturate(0.96);
-}
-
-.jarvis-orb-stage {
-  position: relative;
-  width: 100%;
-  height: 100%;
-  transition: filter 180ms ease, opacity 180ms ease, transform 220ms ease;
-}
-
-.jarvis-orb-atmosphere,
-.jarvis-orb-wash,
-.jarvis-orb-shell,
-.jarvis-orb-shell-rim,
-.jarvis-orb-halo,
-.jarvis-orb-state-ring,
-.jarvis-orb-core,
-.jarvis-orb-core-plasma,
-.jarvis-orb-core-sheen,
-.jarvis-orb-core-ember,
-.jarvis-orb-speck {
-  position: absolute;
-  pointer-events: none;
-}
-
-.jarvis-orb-atmosphere {
-  inset: 6% 8% 11%;
-  border-radius: 48% 52% 53% 47% / 45% 48% 52% 55%;
-  background:
-    radial-gradient(circle at 50% 42%, rgba(255, 255, 255, 0.05), transparent 34%),
-    radial-gradient(circle at 50% 58%, var(--orb-wash), transparent 64%);
-  filter: blur(34px);
-  opacity: 0.72;
-}
-
-.jarvis-orb-wash {
-  position: absolute;
-  inset: 14% 13% 20%;
-  border-radius: 50% / 48% 48% 52% 52%;
-  background:
-    radial-gradient(circle at 50% 42%, rgba(255, 255, 255, 0.15), transparent 18%),
-    radial-gradient(circle at 50% 58%, var(--orb-glow), transparent 36%),
-    radial-gradient(circle at 50% 60%, var(--orb-wash), transparent 62%);
-  filter: blur(28px);
-  opacity: 0.76;
-  mix-blend-mode: screen;
-  animation: jarvis-orb-wash 12s ease-in-out infinite;
-}
-
-.jarvis-orb-shell {
-  inset: 8% 12% 14%;
-  border-radius: 48% 52% 50% 50% / 44% 46% 54% 56%;
-  animation: jarvis-orb-float 11.2s ease-in-out infinite;
-}
-
-.jarvis-orb-shell::before {
-  content: "";
-  position: absolute;
-  inset: 6%;
-  border-radius: inherit;
-  background:
-    radial-gradient(circle at 30% 24%, rgba(255, 255, 255, 0.12), transparent 14%),
-    radial-gradient(circle at 68% 66%, rgba(255, 255, 255, 0.08), transparent 24%),
-    linear-gradient(155deg, rgba(255, 255, 255, 0.14), rgba(255, 255, 255, 0.02) 34%, rgba(255, 255, 255, 0.06) 52%, rgba(4, 9, 18, 0.1) 100%);
-  border: 1px solid rgba(255, 255, 255, 0.06);
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.12),
-    inset 0 -18px 40px rgba(3, 8, 18, 0.4);
-  opacity: 0.92;
-}
-
-.jarvis-orb-halo {
-  inset: 1%;
-  border-radius: 50%;
-  background:
-    radial-gradient(circle at 50% 44%, rgba(255, 255, 255, 0.12), transparent 24%),
-    radial-gradient(circle at 50% 56%, var(--orb-glow), transparent 58%);
-  filter: blur(22px);
-  opacity: 0.62;
-}
-
-.jarvis-orb-state-ring {
-  inset: 14%;
-  border-radius: 50%;
-  border: 1px solid rgba(255, 255, 255, 0.1);
-  box-shadow:
-    inset 0 0 22px rgba(255, 255, 255, 0.02),
-    0 0 26px rgba(255, 255, 255, 0.03);
-  opacity: 0.28;
-  transform: rotate(-8deg);
-}
-
-.jarvis-orb-shell-rim {
-  inset: 12%;
-  border-radius: 50%;
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.12),
-    inset 0 -24px 34px rgba(5, 11, 20, 0.24);
-  opacity: 0.8;
-}
-
-.jarvis-orb-core {
-  inset: 19%;
-  border-radius: 50%;
-  overflow: hidden;
-  background:
-    radial-gradient(circle at 34% 24%, rgba(255, 255, 255, 0.96), rgba(255, 255, 255, 0.16) 10%, transparent 19%),
-    radial-gradient(circle at 50% 52%, var(--orb-accent) 0%, rgba(119, 223, 255, 0.7) 18%, var(--orb-base) 48%, rgba(4, 11, 22, 0.98) 100%);
-  box-shadow:
-    inset 0 -26px 46px rgba(4, 9, 18, 0.58),
-    inset 0 10px 18px rgba(255, 255, 255, 0.08),
-    0 0 44px var(--orb-glow),
-    0 18px 56px var(--orb-shadow);
-}
-
-.jarvis-orb-core-plasma {
-  inset: 0;
-  background:
-    radial-gradient(circle at 46% 46%, rgba(255, 255, 255, 0.26), transparent 18%),
-    conic-gradient(from 0deg, rgba(255, 255, 255, 0.04), rgba(255, 255, 255, 0.16), transparent 28%, rgba(255, 255, 255, 0.06), transparent 58%, rgba(255, 255, 255, 0.14), transparent);
-  mix-blend-mode: screen;
-  animation: jarvis-orb-swirl 15s linear infinite;
-}
-
-.jarvis-orb-core-sheen {
-  inset: 0;
-  background:
-    linear-gradient(135deg, transparent 0%, rgba(255, 255, 255, 0.22) 18%, transparent 36%),
-    radial-gradient(circle at 26% 20%, rgba(255, 255, 255, 0.84), rgba(255, 255, 255, 0.16) 14%, transparent 28%);
-  mix-blend-mode: screen;
-  animation: jarvis-orb-sheen 8.6s ease-in-out infinite;
-}
-
-.jarvis-orb-core-ember {
-  inset: 24%;
-  border-radius: 50%;
-  background: radial-gradient(circle at center, var(--orb-glow), transparent 72%);
-  filter: blur(14px);
-  opacity: 0.72;
-}
-
-.jarvis-orb-speck {
-  left: var(--speck-x);
-  top: var(--speck-y);
-  width: calc(5px * var(--speck-scale));
-  height: calc(5px * var(--speck-scale));
-  border-radius: 999px;
-  background: rgba(255, 255, 255, 0.78);
-  box-shadow: 0 0 14px var(--orb-glow);
-  opacity: 0.18;
-  animation: jarvis-orb-speck var(--speck-duration) ease-in-out infinite;
-  animation-delay: var(--speck-delay);
-}
-
-.jarvis-orb-stage[data-state="listening"] .jarvis-orb-core,
-.jarvis-orb-stage[data-state="speaking"] .jarvis-orb-core {
-  animation: jarvis-orb-breathe 2.8s ease-in-out infinite;
-}
-
-.jarvis-orb-stage[data-state="thinking"] .jarvis-orb-core,
-.jarvis-orb-stage[data-state="acting"] .jarvis-orb-core {
-  animation: jarvis-orb-breathe 2.1s ease-in-out infinite;
-}
-
-.jarvis-orb-stage[data-state="listening"] .jarvis-orb-state-ring,
-.jarvis-orb-stage[data-state="speaking"] .jarvis-orb-state-ring {
-  opacity: 0.44;
-}
-
-.jarvis-orb-stage[data-state="thinking"] .jarvis-orb-core-plasma {
-  animation-duration: 10s;
   opacity: 0.96;
 }
 
-.jarvis-orb-stage[data-state="speaking"] .jarvis-orb-atmosphere {
-  opacity: 0.86;
+.jarvis-orb.is-ambient {
+  --orb-size: clamp(15rem, 28vw, 24rem);
+  opacity: 0.24;
 }
 
-.jarvis-orb-stage[data-state="acting"] .jarvis-orb-shell {
-  animation-duration: 8s;
-  transform: rotate(-4deg);
+.jarvis-orb-stage,
+.jarvis-orb-far,
+.jarvis-orb-mid,
+.jarvis-orb-near,
+.jarvis-orb-backwash,
+.jarvis-orb-atmosphere,
+.jarvis-orb-plane,
+.jarvis-orb-cloud,
+.jarvis-orb-focal,
+.jarvis-orb-ribbon,
+.jarvis-orb-shine {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
 }
 
-.jarvis-orb-stage[data-state="acting"] .jarvis-orb-state-ring {
+.jarvis-orb-stage {
+  transform-style: preserve-3d;
+  transform-origin: center;
+  will-change: transform;
+  perspective: 1200px;
+}
+
+.jarvis-orb-far,
+.jarvis-orb-mid,
+.jarvis-orb-near {
+  transform-style: preserve-3d;
+  will-change: transform;
+}
+
+.jarvis-orb-near {
+  z-index: 2;
+}
+
+.jarvis-orb-backwash {
+  inset: -8% -2%;
+  border-radius: 50%;
+  filter: blur(56px);
+  opacity: 0.78;
+}
+
+.jarvis-orb-atmosphere {
+  inset: 6% 5%;
+  border-radius: 52% 48% 56% 44% / 55% 45% 55% 45%;
+  background:
+    radial-gradient(circle at 35% 38%, rgba(255, 255, 255, 0.72), transparent 0 22%),
+    radial-gradient(circle at 68% 54%, var(--orb-glow), transparent 0 28%),
+    radial-gradient(circle at 50% 50%, var(--orb-wash), transparent 0 46%);
+  filter: blur(44px);
+  opacity: 0.64;
+}
+
+.dark .jarvis-orb-atmosphere {
   opacity: 0.52;
-  transform: rotate(10deg) scale(1.02);
 }
 
-.jarvis-orb-stage[data-state="error"] .jarvis-orb-core {
-  animation: jarvis-orb-alert 1.7s ease-in-out infinite;
+.jarvis-orb-plane {
+  inset: 18% 12%;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--orb-glow) 22%, transparent);
+  background:
+    linear-gradient(180deg, rgba(255, 255, 255, 0.78), rgba(255, 255, 255, 0.08) 38%, rgba(255, 255, 255, 0.44) 100%),
+    radial-gradient(circle at 20% 32%, rgba(255, 255, 255, 0.56), transparent 0 22%),
+    linear-gradient(115deg, color-mix(in srgb, var(--orb-base) 24%, transparent), transparent 48%, color-mix(in srgb, var(--orb-glow) 16%, transparent));
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.62),
+    inset 0 -18px 48px rgba(255, 255, 255, 0.12),
+    0 18px 60px color-mix(in srgb, var(--orb-base) 14%, transparent);
+  opacity: 0.94;
+  transform: translateZ(24px);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
 }
 
-.jarvis-orb-stage[data-state="error"] .jarvis-orb-state-ring {
-  opacity: 0.48;
-  border-color: rgba(255, 221, 205, 0.24);
+.dark .jarvis-orb-plane {
+  background:
+    linear-gradient(180deg, rgba(255, 255, 255, 0.16), rgba(255, 255, 255, 0.04) 34%, rgba(255, 255, 255, 0.08) 100%),
+    radial-gradient(circle at 20% 32%, rgba(255, 255, 255, 0.14), transparent 0 22%),
+    linear-gradient(115deg, color-mix(in srgb, var(--orb-base) 26%, transparent), transparent 48%, color-mix(in srgb, var(--orb-glow) 18%, transparent));
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.16),
+    inset 0 -18px 48px rgba(255, 255, 255, 0.03),
+    0 18px 60px color-mix(in srgb, var(--orb-base) 12%, transparent);
 }
 
-.jarvis-orb-stage.is-boosted .jarvis-orb-core {
-  transform: scale(1.036);
-  filter: saturate(1.08) brightness(1.04);
+.jarvis-orb-cloud {
+  inset: 18% 10%;
+  border-radius: 999px;
+  background:
+    radial-gradient(circle at 50% 50%, var(--orb-glow), transparent 0 24%),
+    radial-gradient(circle at 46% 52%, rgba(255, 255, 255, 0.48), transparent 0 38%),
+    linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.22), transparent);
+  filter: blur(38px);
+  opacity: 0.46;
 }
 
-.jarvis-orb-stage.is-boosted .jarvis-orb-atmosphere,
-.jarvis-orb-stage.is-boosted .jarvis-orb-wash {
-  filter: saturate(1.08) brightness(1.08);
+.jarvis-orb-focal {
+  inset: 34% 34%;
+  border-radius: 999px;
+  background:
+    radial-gradient(circle at 50% 50%, rgba(255, 255, 255, 0.98), transparent 0 24%),
+    radial-gradient(circle at 50% 50%, var(--orb-base), transparent 0 56%);
+  filter: blur(24px);
+  opacity: 0.82;
+  mix-blend-mode: screen;
+  transform: translateZ(46px);
+  animation: jarvis-field-breathe 8s ease-in-out infinite;
 }
 
-@keyframes jarvis-orb-float {
-  0%, 100% { transform: translateY(0) rotate(-2deg); }
-  50% { transform: translateY(-10px) rotate(2deg); }
+.jarvis-orb-ribbon {
+  inset: 28% 7%;
+  border-radius: 999px;
+  background:
+    linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.44), transparent 42%),
+    linear-gradient(90deg, transparent 10%, color-mix(in srgb, var(--orb-glow) 88%, transparent), transparent 82%);
+  filter: blur(16px);
+  opacity: 0.34;
+  transform: translateZ(32px);
 }
 
-@keyframes jarvis-orb-wash {
-  0%, 100% { transform: scale(0.98); opacity: 0.72; }
-  50% { transform: scale(1.04); opacity: 0.88; }
+.jarvis-orb-shine {
+  inset: 14% 16%;
+  border-radius: 50%;
+  mix-blend-mode: screen;
+  opacity: 0.74;
 }
 
-@keyframes jarvis-orb-sheen {
-  0%, 100% { transform: translate3d(-12%, -8%, 0) rotate(0deg); opacity: 0.42; }
-  50% { transform: translate3d(10%, 8%, 0) rotate(8deg); opacity: 0.82; }
+.jarvis-orb-stage[data-state="listening"] .jarvis-orb-focal,
+.jarvis-orb-stage[data-state="speaking"] .jarvis-orb-focal {
+  animation-duration: 4.6s;
 }
 
-@keyframes jarvis-orb-swirl {
-  from { transform: rotate(0deg) scale(1); }
-  50% { transform: rotate(180deg) scale(1.03); }
-  to { transform: rotate(360deg) scale(1); }
+.jarvis-orb-stage[data-state="listening"] .jarvis-orb-plane,
+.jarvis-orb-stage[data-state="speaking"] .jarvis-orb-plane {
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.72),
+    inset 0 -20px 54px rgba(255, 255, 255, 0.12),
+    0 22px 72px color-mix(in srgb, var(--orb-base) 18%, transparent);
 }
 
-@keyframes jarvis-orb-breathe {
-  0%, 100% { transform: scale(0.988); }
-  50% { transform: scale(1.038); }
+.jarvis-orb-stage[data-state="thinking"] .jarvis-orb-cloud {
+  opacity: 0.62;
 }
 
-@keyframes jarvis-orb-alert {
-  0%, 100% { transform: scale(1); filter: saturate(1); }
-  25% { transform: scale(1.03); filter: saturate(1.08); }
-  75% { transform: scale(0.992); filter: saturate(0.94); }
+.jarvis-orb-stage[data-state="acting"] .jarvis-orb-ribbon {
+  opacity: 0.54;
 }
 
-@keyframes jarvis-orb-speck {
-  0%, 100% { transform: translate3d(0, 0, 0) scale(0.82); opacity: 0.08; }
-  50% { transform: translate3d(0, -12px, 0) scale(1.08); opacity: 0.32; }
+.jarvis-orb-stage[data-state="error"] .jarvis-orb-focal {
+  animation: jarvis-field-alert 2.2s ease-in-out infinite;
+}
+
+.jarvis-orb-stage.is-boosted .jarvis-orb-focal,
+.jarvis-orb-stage.is-boosted .jarvis-orb-plane {
+  transform: scale(1.03);
+}
+
+@keyframes jarvis-field-breathe {
+  0%,
+  100% {
+    transform: scale(0.98);
+    opacity: 0.66;
+  }
+
+  50% {
+    transform: scale(1.04);
+    opacity: 0.84;
+  }
+}
+
+@keyframes jarvis-field-alert {
+  0%,
+  100% {
+    transform: scale(1);
+    opacity: 0.72;
+  }
+
+  50% {
+    transform: scale(1.06);
+    opacity: 0.92;
+  }
 }
 
 @media (max-width: 900px) {
-  .jarvis-chat-orb--thread {
-    left: 50%;
-    right: auto;
-    top: 0.6rem;
-    transform: translateX(-50%);
+  .jarvis-page {
+    padding: 1rem;
   }
 
-  .jarvis-orb.is-ambient {
-    --orb-size: clamp(12rem, 36vw, 14.5rem);
+  .jarvis-chat-orb--thread {
+    top: 0.7rem;
+  }
+
+  .jarvis-orb {
+    --orb-size: clamp(22rem, 88vw, 34rem);
   }
 }
 
 @media (max-width: 640px) {
+  .jarvis-page {
+    padding: 0.9rem;
+  }
+
+  .jarvis-orb {
+    --orb-size: clamp(18rem, 92vw, 28rem);
+  }
+
   .jarvis-chat-orb--welcome {
-    top: 45%;
+    top: 38%;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .jarvis-orb-stage {
+    transform: none !important;
   }
 
-  .jarvis-orb.is-hero {
-    --orb-size: clamp(16rem, 74vw, 22rem);
+  .jarvis-orb-shine,
+  .jarvis-orb-backwash,
+  .jarvis-orb-ribbon {
+    opacity: 0.2;
   }
 
-  .jarvis-orb.is-ambient {
-    --orb-size: 11.5rem;
-    opacity: 0.46;
+  .jarvis-orb-focal,
+  .jarvis-orb-ribbon,
+  .jarvis-orb-cloud,
+  .jarvis-orb-stage {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
   }
 }

@@ -1,17 +1,16 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
-  Monitor,
-  Unlock,
-  Eye,
-  Terminal,
-  MousePointer2,
-  Shield,
-  RefreshCcw,
-  Lock,
   BellRing,
+  Eye,
   Keyboard,
-  ScanSearch,
+  Lock,
+  Monitor,
   Pointer,
+  RefreshCcw,
+  Shield,
+  Terminal,
+  Unlock,
+  Video,
   Zap,
 } from "lucide-react";
 import { GlassPanel } from "../components/jarvis/GlassPanel";
@@ -28,6 +27,7 @@ import {
   type DesktopTrustStatusResponse,
   type DesktopWatchSessionResponse,
 } from "../lib/jarvis";
+import { createDesktopLiveRuntime, type DesktopLiveMode, type DesktopLiveSnapshot } from "../lib/desktopLive";
 import { recordMissionEvent } from "../lib/missionFeed";
 import { pushCompanionNotification } from "../lib/notifications";
 
@@ -37,10 +37,21 @@ type ControlResult = {
   error?: string;
 };
 
+const INITIAL_LIVE_STATE: DesktopLiveSnapshot = {
+  mode: "idle",
+  liveSessionId: "",
+  connectionState: "new",
+  reconnectAttempts: 0,
+  lastError: "",
+  stream: null,
+  status: null,
+};
+
 export function DesktopRemote() {
   const [trust, setTrust] = useState<DesktopTrustStatusResponse | null>(null);
   const [watchSession, setWatchSession] = useState<DesktopWatchSessionResponse | null>(null);
   const [snapshot, setSnapshot] = useState<DesktopSnapshotResponse | null>(null);
+  const [liveState, setLiveState] = useState<DesktopLiveSnapshot>(INITIAL_LIVE_STATE);
   const [command, setCommand] = useState("What's on my desktop right now?");
   const [commandResult, setCommandResult] = useState("");
   const [error, setError] = useState("");
@@ -54,43 +65,140 @@ export function DesktopRemote() {
   const signalSocketRef = useRef<WebSocket | null>(null);
   const controlSocketRef = useRef<WebSocket | null>(null);
   const snapshotTimerRef = useRef<number | null>(null);
+  const liveRuntimeRef = useRef<ReturnType<typeof createDesktopLiveRuntime> | null>(null);
+  const watchSessionRef = useRef<DesktopWatchSessionResponse | null>(null);
+  const videoRef = useRef<HTMLVideoElement | null>(null);
 
   const imageSource = snapshot?.image_base64 ? `data:image/jpeg;base64,${snapshot.image_base64}` : "";
+  const desktopMode: DesktopLiveMode | "locked" = !trust?.trusted ? "locked" : liveState.mode;
 
-  function closeSockets() {
+  function handleLiveStateChange(nextState: DesktopLiveSnapshot) {
+    setLiveState(nextState);
+
+    if (nextState.mode === "live") {
+      setError("");
+      setSignalReason("Live desktop video is active.");
+      closeSignalSocket();
+      void refreshSnapshot();
+      recordMissionEvent({
+        category: "desktop",
+        status: "success",
+        title: "Live desktop connected",
+        description: "Desktop video is now streaming to the phone.",
+        source: "desktop-live",
+      });
+      return;
+    }
+
+    if (nextState.mode === "connecting") {
+      setSignalReason("Negotiating live desktop video...");
+      closeSignalSocket();
+      return;
+    }
+
+    if (nextState.mode === "fallback_snapshot") {
+      setError(nextState.lastError || "");
+      setSignalReason("Live video is unavailable. Falling back to semantic snapshots.");
+      if (watchSessionRef.current) {
+        connectFallbackWatchSocket(watchSessionRef.current);
+      }
+      void refreshSnapshot();
+      recordMissionEvent({
+        category: "desktop",
+        status: "warning",
+        title: "Desktop live fallback active",
+        description: nextState.lastError || "Using semantic snapshots instead of live video.",
+        source: "desktop-live",
+      });
+      return;
+    }
+
+    if (nextState.mode === "error") {
+      setError(nextState.lastError || "Desktop live stream failed.");
+    }
+  }
+
+  if (!liveRuntimeRef.current) {
+    liveRuntimeRef.current = createDesktopLiveRuntime({ onState: handleLiveStateChange });
+  }
+
+  useEffect(() => {
+    if (!videoRef.current) {
+      return;
+    }
+    const node = videoRef.current;
+    node.srcObject = liveState.stream || null;
+    if (liveState.stream) {
+      const playPromise = node.play();
+      if (playPromise && typeof playPromise.catch === "function") {
+        playPromise.catch(() => undefined);
+      }
+    }
+  }, [liveState.stream]);
+
+  function closeSignalSocket() {
     if (snapshotTimerRef.current) {
       window.clearInterval(snapshotTimerRef.current);
       snapshotTimerRef.current = null;
     }
     signalSocketRef.current?.close();
-    controlSocketRef.current?.close();
     signalSocketRef.current = null;
-    controlSocketRef.current = null;
     setSignalStatus("offline");
+  }
+
+  function closeControlSocket() {
+    controlSocketRef.current?.close();
+    controlSocketRef.current = null;
     setControlStatus("offline");
   }
 
-  async function refreshSnapshot() {
+  async function shutdownLiveRuntime(notifyServer = true) {
+    if (!liveRuntimeRef.current) {
+      setLiveState(INITIAL_LIVE_STATE);
+      return;
+    }
+    try {
+      await liveRuntimeRef.current.stop("client_stop", notifyServer);
+    } catch {
+      // best effort
+    }
+    setLiveState(INITIAL_LIVE_STATE);
+  }
+
+  async function teardownDesktopChannels(notifyServer = true) {
+    closeSignalSocket();
+    closeControlSocket();
+    await shutdownLiveRuntime(notifyServer);
+  }
+
+  async function refreshSnapshot(detailLevel = "brief") {
     try {
       setError("");
       const trustStatus = await jarvisApi.desktopTrustStatus();
       setTrust(trustStatus);
       if (!trustStatus.trusted) {
         setSnapshot(null);
-        closeSockets();
+        await teardownDesktopChannels(false);
         return;
       }
-
-      const nextSnapshot = await jarvisApi.desktopSnapshot();
+      const nextSnapshot =
+        detailLevel === "brief"
+          ? await jarvisApi.desktopSnapshot()
+          : await fetchDetailedSnapshot();
       setSnapshot(nextSnapshot);
     } catch (loadError) {
       setError(normalizeError(loadError));
     }
   }
 
+  async function fetchDetailedSnapshot() {
+    return jarvisApi.desktopSnapshot();
+  }
+
   async function createWatchSession() {
     const nextSession = await jarvisApi.desktopWatchSession("webrtc");
     setWatchSession(nextSession);
+    watchSessionRef.current = nextSession;
     setSignalReason(nextSession.reason || "");
     return nextSession;
   }
@@ -104,18 +212,23 @@ export function DesktopRemote() {
           include_image: true,
         }),
       );
-    } else {
-      void refreshSnapshot();
+      return;
     }
+    void refreshSnapshot(detailLevel);
   }
 
-  function connectSockets(session: DesktopWatchSessionResponse) {
-    closeSockets();
+  function connectFallbackWatchSocket(session: DesktopWatchSessionResponse) {
+    if (!trust?.trusted) {
+      return;
+    }
 
+    if (signalSocketRef.current?.readyState === WebSocket.OPEN) {
+      return;
+    }
+
+    closeSignalSocket();
     const remoteToken = getRemoteControlToken();
     const signalUrl = buildWebSocketUrl(session.signaling_url, { remote_control_token: remoteToken });
-    const controlUrl = buildWebSocketUrl(session.control_url, { remote_control_token: remoteToken });
-
     const signalSocket = new WebSocket(signalUrl);
     signalSocket.onopen = () => {
       setSignalStatus("connected");
@@ -145,14 +258,21 @@ export function DesktopRemote() {
     };
     signalSocket.onerror = () => {
       setSignalStatus("error");
-      setError("Desktop watch signaling failed.");
+      setError("Desktop fallback watch signaling failed.");
     };
     signalSocket.onclose = () => {
       setSignalStatus("offline");
     };
     signalSocketRef.current = signalSocket;
+  }
 
+  function connectControlSocket(session: DesktopWatchSessionResponse) {
+    closeControlSocket();
+
+    const remoteToken = getRemoteControlToken();
+    const controlUrl = buildWebSocketUrl(session.control_url, { remote_control_token: remoteToken });
     const controlSocket = new WebSocket(controlUrl);
+
     controlSocket.onopen = () => {
       setControlStatus("connected");
     };
@@ -168,6 +288,10 @@ export function DesktopRemote() {
           } else if (nextResult.error) {
             setError(nextResult.error);
           }
+        } else if (messageType === "locked") {
+          clearRemoteControlToken();
+          void teardownDesktopChannels(false);
+          setTrust((current) => (current ? { ...current, trusted: false, active: false, seconds_remaining: 0 } : current));
         } else if (messageType === "error") {
           setError(String(payload.message || "Desktop control failed."));
         }
@@ -185,27 +309,37 @@ export function DesktopRemote() {
     controlSocketRef.current = controlSocket;
   }
 
-  async function ensureLiveDesktop() {
+  async function startLiveMode() {
+    setSignalStatus("offline");
+    closeSignalSocket();
+    await liveRuntimeRef.current?.connect();
+  }
+
+  async function ensureDesktopReady() {
     try {
+      setError("");
       const trustStatus = await jarvisApi.desktopTrustStatus();
       setTrust(trustStatus);
       if (!trustStatus.trusted) {
         setSnapshot(null);
-        closeSockets();
+        setSignalReason("Unlock trusted desktop control to start live view.");
+        await teardownDesktopChannels(false);
         return;
       }
+
       const session = await createWatchSession();
-      connectSockets(session);
-      await refreshSnapshot();
+      connectControlSocket(session);
+      await refreshSnapshot("brief");
+      await startLiveMode();
     } catch (loadError) {
       setError(normalizeError(loadError));
     }
   }
 
   useEffect(() => {
-    void ensureLiveDesktop();
+    void ensureDesktopReady();
     return () => {
-      closeSockets();
+      void teardownDesktopChannels(true);
     };
   }, []);
 
@@ -227,7 +361,7 @@ export function DesktopRemote() {
         body: `${unlocked.device_name} is ready for trusted control.`,
         tag: "desktop-unlocked",
       });
-      await ensureLiveDesktop();
+      await ensureDesktopReady();
     } catch (unlockError) {
       setError(normalizeError(unlockError));
     } finally {
@@ -240,8 +374,9 @@ export function DesktopRemote() {
       setBusy(true);
       await jarvisApi.desktopLock();
       clearRemoteControlToken();
-      closeSockets();
-      await refreshSnapshot();
+      await teardownDesktopChannels(false);
+      setTrust((current) => (current ? { ...current, trusted: false, active: false, seconds_remaining: 0 } : current));
+      setSnapshot(null);
       recordMissionEvent({
         category: "desktop",
         status: "warning",
@@ -301,7 +436,6 @@ export function DesktopRemote() {
       setError("Desktop control channel is offline.");
       return;
     }
-
     controlSocketRef.current.send(JSON.stringify({ type: "control", payload }));
     setLastControl({ status: "pending", action: String(payload.action || "") });
     recordMissionEvent({
@@ -313,10 +447,7 @@ export function DesktopRemote() {
     });
   }
 
-  function handlePreviewClick(event: React.MouseEvent<HTMLImageElement>) {
-    if (!imageSource) {
-      return;
-    }
+  function handleSurfaceClick(event: React.MouseEvent<HTMLImageElement | HTMLVideoElement>) {
     const bounds = event.currentTarget.getBoundingClientRect();
     const x = Math.min(1, Math.max(0, (event.clientX - bounds.left) / bounds.width));
     const y = Math.min(1, Math.max(0, (event.clientY - bounds.top) / bounds.height));
@@ -327,25 +458,42 @@ export function DesktopRemote() {
     () => [
       { label: "Device", value: trust?.device_name || "Unknown" },
       { label: "Trust", value: trust?.trusted ? `${trust.seconds_remaining}s remaining` : "Locked" },
-      { label: "Signal", value: signalStatus },
+      { label: "Live", value: desktopMode },
       { label: "Control", value: controlStatus },
       { label: "Snapshot", value: snapshot?.captured_at ? formatRelativeTime(snapshot.captured_at) : "Unavailable" },
     ],
-    [controlStatus, signalStatus, snapshot?.captured_at, trust?.device_name, trust?.seconds_remaining, trust?.trusted],
+    [controlStatus, desktopMode, snapshot?.captured_at, trust?.device_name, trust?.seconds_remaining, trust?.trusted],
   );
+
+  const statusLabel =
+    desktopMode === "live"
+      ? "Live"
+      : desktopMode === "connecting"
+        ? "Connecting"
+        : desktopMode === "fallback_snapshot"
+          ? "Fallback"
+          : desktopMode === "locked"
+            ? "Locked"
+            : "Error";
+  const statusTone =
+    desktopMode === "live"
+      ? "success"
+      : desktopMode === "connecting"
+        ? "active"
+        : desktopMode === "fallback_snapshot"
+          ? "warning"
+          : desktopMode === "locked"
+            ? "warning"
+            : "error";
 
   return (
     <div className="px-4 pt-12 pb-4 space-y-4">
       <div className="flex items-center justify-between">
         <div>
           <h2 className="text-white">Desktop Remote</h2>
-          <p className="text-[11px] text-[#6b6b80] mt-1">Trusted control, semantic watch, and direct remote actions.</p>
+          <p className="text-[11px] text-[#6b6b80] mt-1">Live desktop video, trusted control, semantic fallback, and desktop agent commands.</p>
         </div>
-        <StatusChip
-          label={trust?.trusted ? "Trusted" : "Locked"}
-          status={trust?.trusted ? "success" : "warning"}
-          pulse={Boolean(trust?.trusted)}
-        />
+        <StatusChip label={statusLabel} status={statusTone as any} pulse={desktopMode === "live" || desktopMode === "connecting"} />
       </div>
 
       {error && (
@@ -364,15 +512,15 @@ export function DesktopRemote() {
             <span className="text-xs text-white" style={{ fontWeight: 500 }}>Trust Session</span>
           </div>
           <div className="text-[12px] text-[#d7d7e0]">{trust?.trusted ? "Active on this phone" : "No trusted control session"}</div>
-          <div className="text-[11px] text-[#6b6b80] mt-1">{trust?.trusted ? `${trust.seconds_remaining}s until timeout` : "Unlock to access watch and controls."}</div>
+          <div className="text-[11px] text-[#6b6b80] mt-1">{trust?.trusted ? `${trust.seconds_remaining}s until timeout` : "Unlock to access live view and controls."}</div>
         </GlassPanel>
         <GlassPanel className="p-4">
           <div className="flex items-center gap-2 mb-2">
-            <ScanSearch className="w-3.5 h-3.5 text-[#00d4ff]" />
-            <span className="text-xs text-white" style={{ fontWeight: 500 }}>Watch Mode</span>
+            <Video className="w-3.5 h-3.5 text-[#00d4ff]" />
+            <span className="text-xs text-white" style={{ fontWeight: 500 }}>Remote Mode</span>
           </div>
-          <div className="text-[12px] text-[#d7d7e0] capitalize">{watchSession?.mode || "offline"}</div>
-          <div className="text-[11px] text-[#6b6b80] mt-1">{signalReason || "WebRTC requests gracefully fall back to semantic snapshots on this host."}</div>
+          <div className="text-[12px] text-[#d7d7e0] capitalize">{desktopMode.replace(/_/g, " ")}</div>
+          <div className="text-[11px] text-[#6b6b80] mt-1">{signalReason || "Desktop live video will fall back to semantic snapshots if negotiation fails."}</div>
         </GlassPanel>
       </div>
 
@@ -380,20 +528,24 @@ export function DesktopRemote() {
         <div className="flex items-center justify-between px-3 py-2.5 border-b border-[rgba(255,255,255,0.06)]">
           <div className="flex items-center gap-2">
             <Monitor className="w-3.5 h-3.5 text-[#0088ff]" />
-            <span className="text-xs text-white" style={{ fontWeight: 500 }}>Semantic Desktop Watch</span>
+            <span className="text-xs text-white" style={{ fontWeight: 500 }}>
+              {desktopMode === "live" ? "Live Desktop Video" : "Desktop Watch Fallback"}
+            </span>
           </div>
           <div className="flex items-center gap-2">
             <div
               className={`flex items-center gap-1 px-2 py-0.5 rounded text-[10px] border ${
-                signalStatus === "connected"
+                desktopMode === "live"
                   ? "bg-[rgba(0,230,118,0.1)] text-[#00e676] border-[rgba(0,230,118,0.15)]"
-                  : "bg-[rgba(255,184,0,0.1)] text-[#ffb800] border-[rgba(255,184,0,0.15)]"
+                  : desktopMode === "connecting"
+                    ? "bg-[rgba(0,212,255,0.1)] text-[#00d4ff] border-[rgba(0,212,255,0.15)]"
+                    : "bg-[rgba(255,184,0,0.1)] text-[#ffb800] border-[rgba(255,184,0,0.15)]"
               }`}
             >
-              <Zap className="w-2.5 h-2.5" /> {signalStatus}
+              <Zap className="w-2.5 h-2.5" /> {desktopMode}
             </div>
             <button
-              onClick={() => requestSnapshot("detailed")}
+              onClick={() => requestSnapshot("brief")}
               className="p-1.5 rounded-md bg-[#12121a]/90 border border-[rgba(255,255,255,0.06)] text-[#6b6b80]"
             >
               <RefreshCcw className="w-3.5 h-3.5" />
@@ -401,16 +553,25 @@ export function DesktopRemote() {
           </div>
         </div>
         <div className="relative aspect-[16/10] bg-[#0d0d14] flex items-center justify-center p-3">
-          {imageSource ? (
+          {desktopMode === "live" && liveState.stream ? (
+            <video
+              ref={videoRef}
+              autoPlay
+              playsInline
+              muted
+              className="w-full h-full object-cover rounded-lg border border-[rgba(255,255,255,0.06)]"
+              onClick={handleSurfaceClick}
+            />
+          ) : imageSource ? (
             <img
               src={imageSource}
               alt="Desktop snapshot"
               className="w-full h-full object-cover rounded-lg border border-[rgba(255,255,255,0.06)]"
-              onClick={handlePreviewClick}
+              onClick={handleSurfaceClick}
             />
           ) : (
             <div className="w-full h-full bg-[#1a1a2e] rounded-lg border border-[rgba(255,255,255,0.06)] overflow-hidden flex items-center justify-center text-[12px] text-[#6b6b80]">
-              Unlock desktop trust to load a semantic snapshot.
+              {trust?.trusted ? "Connecting desktop view..." : "Unlock desktop trust to load live view."}
             </div>
           )}
           <div className="absolute bottom-4 right-4 flex gap-1.5">
@@ -433,7 +594,7 @@ export function DesktopRemote() {
       <GlassPanel className="p-4">
         <div className="flex items-center gap-2 mb-3">
           <Eye className="w-3.5 h-3.5 text-[#00d4ff]" />
-          <span className="text-xs text-white" style={{ fontWeight: 500 }}>Heads-Up Summary</span>
+          <span className="text-xs text-white" style={{ fontWeight: 500 }}>Semantic Summary</span>
         </div>
         <div className="space-y-2 text-[12px] text-[#a0a0b8] leading-relaxed">
           <p>{snapshot?.summary || "No semantic summary available yet."}</p>

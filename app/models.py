@@ -20,6 +20,23 @@ class ChatHistory(BaseModel):
     session_id: str
 
 
+class PersonMergeRequest(BaseModel):
+    primary_person_id: str = Field(..., min_length=1, max_length=128)
+    duplicate_person_id: str = Field(..., min_length=1, max_length=128)
+    reason: str = Field(default="", max_length=500)
+
+
+class PersonSuppressRequest(BaseModel):
+    suppressed: bool = True
+    reason: str = Field(default="", max_length=500)
+
+
+class PersonReviewResolveRequest(BaseModel):
+    action: str = Field(..., min_length=1, max_length=64)
+    target_person_id: str = Field(default="", max_length=128)
+    reason: str = Field(default="", max_length=500)
+
+
 class TTSRequest(BaseModel):
     text: str = Field(..., min_length=1, max_length=5000)
 
@@ -131,6 +148,59 @@ class DesktopWatchSnapshotResponse(BaseModel):
     summary: str = ""
     active_window: Dict[str, str] = Field(default_factory=dict)
     meta: Dict[str, Any] = Field(default_factory=dict)
+
+
+class DesktopLiveSessionResponse(BaseModel):
+    active: bool = False
+    trusted: bool = False
+    live_session_id: str = ""
+    session_id: str = ""
+    state: str = "idle"
+    connection_state: str = "closed"
+    device_name: str = ""
+    trusted_until: Optional[float] = None
+    seconds_remaining: int = 0
+    fallback_mode: str = "snapshot"
+    live_supported: bool = True
+    last_error: str = ""
+    ice_servers: List[Dict[str, Any]] = Field(default_factory=list)
+    width: int = 1280
+    height: int = 720
+    fps: int = 10
+
+
+class DesktopLiveOfferRequest(BaseModel):
+    live_session_id: str = Field(..., min_length=1, max_length=128)
+    sdp: str = Field(..., min_length=1, max_length=2_000_000)
+    type: str = Field(..., min_length=1, max_length=32)
+
+
+class DesktopLiveOfferResponse(BaseModel):
+    live_session_id: str
+    session_id: str
+    sdp: str
+    type: str
+    state: str = "connecting"
+    connection_state: str = "new"
+
+
+class DesktopLiveStopRequest(BaseModel):
+    live_session_id: str = ""
+
+
+class DesktopLiveStatusResponse(BaseModel):
+    active: bool = False
+    trusted: bool = False
+    live_session_id: str = ""
+    session_id: str = ""
+    state: str = "idle"
+    connection_state: str = "closed"
+    device_name: str = ""
+    trusted_until: Optional[float] = None
+    seconds_remaining: int = 0
+    fallback_mode: str = "snapshot"
+    live_supported: bool = True
+    last_error: str = ""
 
 
 class DesktopSignalRequest(BaseModel):

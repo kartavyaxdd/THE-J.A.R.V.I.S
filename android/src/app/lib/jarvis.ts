@@ -411,6 +411,49 @@ export interface DesktopSnapshotResponse {
   meta?: Record<string, unknown>;
 }
 
+export interface DesktopLiveSessionResponse {
+  active: boolean;
+  trusted: boolean;
+  live_session_id: string;
+  session_id: string;
+  state: string;
+  connection_state: string;
+  device_name: string;
+  trusted_until?: number | null;
+  seconds_remaining: number;
+  fallback_mode: string;
+  live_supported: boolean;
+  last_error: string;
+  ice_servers?: Array<Record<string, unknown>>;
+  width: number;
+  height: number;
+  fps: number;
+}
+
+export interface DesktopLiveStatusResponse {
+  active: boolean;
+  trusted: boolean;
+  live_session_id: string;
+  session_id: string;
+  state: string;
+  connection_state: string;
+  device_name: string;
+  trusted_until?: number | null;
+  seconds_remaining: number;
+  fallback_mode: string;
+  live_supported: boolean;
+  last_error: string;
+}
+
+export interface DesktopLiveOfferResponse {
+  live_session_id: string;
+  session_id: string;
+  sdp: string;
+  type: string;
+  state: string;
+  connection_state: string;
+}
+
 export interface DesktopAgentResponse {
   status: string;
   response: string;
@@ -651,6 +694,26 @@ export const jarvisApi = {
     request<DesktopWatchSessionResponse>("/desktop/watch/session", {
       method: "POST",
       body: JSON.stringify({ mode }),
+    }),
+  desktopLiveSession: () =>
+    request<DesktopLiveSessionResponse>("/desktop/live/session", {
+      method: "POST",
+      body: JSON.stringify({}),
+    }),
+  desktopLiveStatus: () => request<DesktopLiveStatusResponse>("/desktop/live/status"),
+  desktopLiveOffer: (liveSessionId: string, sdp: string, type: string) =>
+    request<DesktopLiveOfferResponse>(
+      "/desktop/live/offer",
+      {
+        method: "POST",
+        body: JSON.stringify({ live_session_id: liveSessionId, sdp, type }),
+      },
+      { connectTimeout: 4000, readTimeout: 15000 },
+    ),
+  desktopLiveStop: (liveSessionId = "") =>
+    request<DesktopLiveStatusResponse>("/desktop/live/stop", {
+      method: "POST",
+      body: JSON.stringify({ live_session_id: liveSessionId }),
     }),
   desktopSnapshot: () => request<DesktopSnapshotResponse>("/desktop/watch/snapshot?detail_level=brief&include_image=true"),
   desktopCommand: (command: string, sessionId?: string) =>

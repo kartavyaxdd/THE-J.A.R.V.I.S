@@ -175,6 +175,104 @@ export const chatSessions = {
   history: (sessionId: string) => get(`/chat/history/${sessionId}`),
 };
 
+export interface PersonSummary {
+  person_id: string;
+  canonical_name: string;
+  relationship_to_user: string;
+  interaction_count: number;
+  last_interaction_at: string;
+  recent_interaction_summary: string;
+  suppressed: boolean;
+  emails: string[];
+  phones: string[];
+  handles: string[];
+  consent_state: string;
+  review_required: boolean;
+  identifier_verified: boolean;
+}
+
+export interface PersonRecord extends PersonSummary {
+  owner_id: string;
+  aliases: string[];
+  confidence: number;
+  observed_facts: Array<{ kind: string; value: string; confidence: number; source: string }>;
+  inferred_traits: Array<{ kind: string; value: string; confidence: number; source: string }>;
+  preferences: string[];
+  emotional_tone: string;
+  source_refs: string[];
+  created_at: string;
+  updated_at: string;
+}
+
+export interface SocialBrief {
+  person: PersonSummary | null;
+  brief: string;
+  open_loops: Array<{ task_id: string; title: string; source: string; created_at: string; updated_at: string; resolved: boolean }>;
+}
+
+export interface PeopleReview {
+  review_id: string;
+  status: string;
+  match_reason: string;
+  candidate_person_id: string;
+  existing_person_id: string;
+  display_name: string;
+  source: string;
+  session_id: string;
+  artifacts: Record<string, any>;
+  created_at: string;
+  updated_at: string;
+  resolution?: string;
+  resolution_reason?: string;
+}
+
+export interface PersonExport {
+  generated_at: string;
+  person: PersonRecord;
+  interactions: any[];
+  tasks: any[];
+  reviews: PeopleReview[];
+  audit: any[];
+}
+
+export interface SocialHealth {
+  schema_version: number;
+  updated_at: string;
+  review_backlog_count: number;
+  blocked_people_count: number;
+  person_count: number;
+  interaction_count: number;
+  integrity_ok: boolean;
+  warnings: string[];
+}
+
+export const people = {
+  list: (query = "", includeSuppressed = false) =>
+    get<{ people: PersonSummary[] }>(`/people?query=${encodeURIComponent(query)}&include_suppressed=${includeSuppressed ? "true" : "false"}`),
+  lookup: (query: string) => get<{ people: PersonSummary[] }>(`/people/lookup?query=${encodeURIComponent(query)}`),
+  get: (personId: string) => get<PersonRecord>(`/people/${personId}`),
+  interactions: (personId: string) => get<{ interactions: any[] }>(`/people/${personId}/interactions`),
+  audit: (personId: string) => get<{ audit: any[] }>(`/people/${personId}/audit`),
+  exportRecord: (personId: string) => get<PersonExport>(`/people/${personId}/export`),
+  reviewQueue: (status = "pending") => get<{ reviews: PeopleReview[] }>(`/people/review-queue?status=${encodeURIComponent(status)}`),
+  merge: (primaryPersonId: string, duplicatePersonId: string, reason = "") =>
+    post<{ person: PersonRecord }>("/people/merge", { primary_person_id: primaryPersonId, duplicate_person_id: duplicatePersonId, reason }),
+  resolveReview: (reviewId: string, action: string, targetPersonId = "", reason = "") =>
+    post<{ review: PeopleReview; person?: PersonRecord | PersonSummary }>(`/people/review-queue/${reviewId}/resolve`, { action, target_person_id: targetPersonId, reason }),
+  suppress: (personId: string, suppressed: boolean, reason = "") =>
+    post<{ person: PersonSummary }>(`/people/${personId}/suppress`, { suppressed, reason }),
+  remove: (personId: string, reason = "") => del(`/people/${personId}${reason ? `?reason=${encodeURIComponent(reason)}` : ""}`),
+  socialBrief: (opts: { personId?: string; query?: string }) => {
+    const params = new URLSearchParams();
+    if (opts.personId) params.set("person_id", opts.personId);
+    if (opts.query) params.set("query", opts.query);
+    return get<SocialBrief>(`/social/brief?${params.toString()}`);
+  },
+  health: () => get<SocialHealth>("/social/health"),
+  rebuild: () => post<SocialHealth>("/social/admin/rebuild", {}),
+  graphSnapshot: () => get<{ updated_at: string; nodes: any[]; edges: any[] }>("/social/graph/snapshot"),
+};
+
 /* ─── Agent SSE streaming ─── */
 export interface AgentStreamCallbacks {
   onActivity?: (step: string, message: string) => void;

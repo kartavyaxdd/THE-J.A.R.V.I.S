@@ -6,6 +6,7 @@ import { Activity } from "./pages/Activity";
 import { Monitoring } from "./pages/Monitoring";
 import { Settings } from "./pages/Settings";
 import { Finance } from "./pages/Finance";
+import { People } from "./pages/People";
 import { Workflows } from "./pages/Workflows";
 import { WorkflowBuilder } from "./components/WorkflowBuilder";
 
@@ -18,6 +19,7 @@ export const router = createBrowserRouter([
       { path: "chat", Component: Chat },
       { path: "activity", Component: Activity },
       { path: "monitoring", Component: Monitoring },
+      { path: "people", Component: People },
       { path: "settings", Component: Settings },
       { path: "finance", Component: Finance },
       { path: "workflows", Component: Workflows },

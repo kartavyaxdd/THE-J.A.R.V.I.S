@@ -134,12 +134,14 @@ class AndroidCompanionService:
         goal_service: Optional[Any] = None,
         reminder_service: Optional[Any] = None,
         self_learning_service: Optional[Any] = None,
+        social_memory_service: Optional[Any] = None,
     ) -> None:
         self._agent_service = agent_service
         self._groq_service = groq_service or getattr(agent_service, "groq_service", None)
         self._goal_service = goal_service
         self._reminder_service = reminder_service
         self._self_learning_service = self_learning_service
+        self._social_memory_service = social_memory_service
         self._sessions: Dict[str, AndroidCompanionRecord] = {}
         self._lock = threading.RLock()
         self._sessions_path = BASE_DIR / "database" / "android_companion" / "sessions.json"
@@ -514,6 +516,22 @@ class AndroidCompanionService:
 
             self._schedule_save(force=True)
             self._write_memory_entry(current)
+            if self._social_memory_service:
+                self._social_memory_service.record_call_summary(
+                    source="android_companion",
+                    session_id=current.session_id,
+                    caller_label=current.caller_label,
+                    caller_number=current.caller_number,
+                    transcript_or_summary=current.summary_text or current.live_transcript,
+                    notes=current.notes_draft,
+                    action_items=current.action_items,
+                    metadata={
+                        "provider": current.provider,
+                        "call_id": current.call_id,
+                        "device_id": current.device_id,
+                    },
+                    background=True,
+                )
             await self._safe_send(
                 session_id,
                 {

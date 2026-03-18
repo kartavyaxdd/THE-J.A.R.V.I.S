@@ -138,7 +138,18 @@ export function Activity() {
   const counts = { total: logs.length, errors: logs.filter((l) => l.type === "error").length, warnings: logs.filter((l) => l.type === "warning").length, success: logs.filter((l) => l.type === "success").length };
 
   return (
-    <div className="h-full overflow-y-auto p-5 space-y-4">
+    <div className="jarvis-page h-full overflow-y-auto space-y-5">
+      <div className="jarvis-page-header">
+        <div>
+          <p className="jarvis-page-kicker">Live Feed</p>
+          <h1 className="jarvis-page-title">Activity</h1>
+          <p className="jarvis-page-subtitle">A calmer view of logs, memory signals, and live system context.</p>
+        </div>
+        <div className="flex items-center gap-2">
+          <span className="jarvis-pill accent">{counts.total} events</span>
+          <span className="jarvis-pill">{filter === "all" ? "All categories" : `${filter} only`}</span>
+        </div>
+      </div>
       {/* Stats Row */}
       <div className="grid grid-cols-4 gap-3">
         <GlassCard hover delay={0} className="p-3">
@@ -217,12 +228,12 @@ export function Activity() {
 
         {/* Center — System Log */}
         <GlassCard delay={0.2} className="flex flex-col overflow-hidden min-h-0">
-          <div className="p-3.5 border-b border-white/[0.04] flex items-center justify-between flex-shrink-0">
+          <div className="flex flex-shrink-0 items-center justify-between border-b p-3.5" style={{ borderColor: "var(--app-border)" }}>
             <div className="flex items-center gap-2.5">
               <div className="w-7 h-7 rounded-lg bg-[#00D4FF]/10 flex items-center justify-center"><Terminal className="w-3.5 h-3.5 text-[#00D4FF]" /></div>
               <div>
-                <h2 className="text-xs text-white/70 tracking-wide">System Log</h2>
-                <p className="text-[10px] text-white/20 font-mono">{counts.total} entries</p>
+                <h2 className="text-xs tracking-wide text-[color:var(--app-text)]">System Log</h2>
+                <p className="jarvis-mono text-[10px] text-[color:var(--app-text-faint)]">{counts.total} entries</p>
               </div>
             </div>
             <div className="flex items-center gap-2.5 text-[10px]">
@@ -231,9 +242,19 @@ export function Activity() {
               <span className="flex items-center gap-1 text-emerald-400"><span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />{counts.success}</span>
             </div>
           </div>
-          <div className="px-3.5 py-2 border-b border-white/[0.03] flex gap-1 flex-shrink-0">
+          <div className="flex flex-shrink-0 gap-1 border-b px-3.5 py-2" style={{ borderColor: "var(--app-border)" }}>
             {categories.map((cat) => (
-              <button key={cat} onClick={() => setFilter(cat)} className={`px-2.5 py-0.5 rounded-md text-[10px] capitalize transition-all ${filter === cat ? "bg-[#0066FF]/12 text-[#00D4FF] border border-[#0066FF]/25" : "text-white/25 hover:text-white/45 hover:bg-white/[0.03] border border-transparent"}`}>
+              <button
+                key={cat}
+                onClick={() => setFilter(cat)}
+                className={`rounded-full border px-2.5 py-1 text-[10px] capitalize transition-all ${
+                  filter === cat ? "text-[color:var(--app-accent)]" : "text-[color:var(--app-text-faint)]"
+                }`}
+                style={{
+                  borderColor: filter === cat ? "color-mix(in srgb, var(--app-accent) 24%, var(--app-border))" : "transparent",
+                  background: filter === cat ? "color-mix(in srgb, var(--app-accent) 10%, var(--app-surface-strong))" : "transparent",
+                }}
+              >
                 {cat}
               </button>
             ))}

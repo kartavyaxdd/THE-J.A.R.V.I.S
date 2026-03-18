@@ -131,6 +131,7 @@ from pydantic import BaseModel, Field
 
 from app.models import (
     ChatRequest, ChatResponse,
+    PersonMergeRequest, PersonReviewResolveRequest, PersonSuppressRequest,
     TTSRequest,
     AutomationRequest, AutomationResponse,
     NotificationRequest, NotificationResponse,
@@ -142,6 +143,8 @@ from app.models import (
     DesktopWatchSessionRequest, DesktopWatchSessionResponse,
     DesktopWatchSnapshotResponse, DesktopControlActionRequest, DesktopControlActionResponse,
     DesktopAgentExecuteRequest, DesktopAgentExecuteResponse,
+    DesktopLiveSessionResponse, DesktopLiveOfferRequest, DesktopLiveOfferResponse,
+    DesktopLiveStatusResponse, DesktopLiveStopRequest,
     # Browser automation models (Tier 4.2)
     BrowserNavigateRequest, BrowserNavigateResponse,
     BrowserScreenshotRequest, BrowserScreenshotResponse,
@@ -170,6 +173,7 @@ from app.services.undo_service import UndoService
 from app.services.vision_service import VisionService
 from app.services.screen_service import ScreenService
 from app.services.desktop_companion_service import DesktopCompanionService, REMOTE_TRUST_TTL_SECONDS
+from app.services.desktop_live_stream_service import DesktopLiveStreamService
 from app.services.document_ingestion_service import DocumentIngestionService
 from app.services.codebase_service import CodebaseService
 from app.services.code_review_service import CodeReviewService
@@ -207,6 +211,9 @@ from app.services.reasoning_engine import ReasoningEngine
 from app.services.goal_service import GoalService
 from app.services.morning_report_service import MorningReportService
 from app.services.fact_checker import FactChecker
+from app.services.person_intelligence_service import PersonIntelligenceService
+from app.services.social_memory_service import SocialMemoryService
+from app.services.social_assistant_service import SocialAssistantService
 
 # User-friendly message when Groq rate limit (daily token quota) is exceeded.
 RATE_LIMIT_MESSAGE = (
@@ -279,6 +286,9 @@ android_call_service: AndroidCallService = None
 android_companion_service: AndroidCompanionService = None
 phone_osint_service: PhoneOSINTService = None
 phone_call_service: PhoneCallService = None
+person_intelligence_service: PersonIntelligenceService = None
+social_memory_service: SocialMemoryService = None
+social_assistant_service: SocialAssistantService = None
 
 
 class LazyServiceProxy:
@@ -462,11 +472,12 @@ async def lifespan(app: FastAPI):
     global automation_service, notification_service
     global skill_service, agent_service
     global memory_service, emotional_intelligence_service, personality_engine, self_learning_service
-    global context_awareness_service, introspection_service, proactive_service, graph_service, vision_service, screen_service, desktop_companion_service, ingestion_service
+    global context_awareness_service, introspection_service, proactive_service, graph_service, vision_service, screen_service, desktop_companion_service, desktop_live_stream_service, ingestion_service
     global voice_service, vad_service, stt_service, reminder_service
     global long_term_memory, reasoning_engine, goal_service, fact_checker
     global telegram_bot_service, codebase_service, code_review_service, testing_service, overnight_improvement_service
     global android_call_service, android_companion_service, phone_osint_service, phone_call_service
+    global person_intelligence_service, social_memory_service, social_assistant_service
 
     print_title()
 
@@ -654,6 +665,10 @@ async def lifespan(app: FastAPI):
             "desktop companion service",
             lambda: DesktopCompanionService(),
         )
+        desktop_live_stream_service = LazyServiceProxy(
+            "desktop live stream service",
+            lambda: DesktopLiveStreamService(),
+        )
 
         # ProactiveService wired AFTER goal_service and screen_service so it gets real instances
         proactive_service = ProactiveService(
@@ -826,6 +841,17 @@ async def lifespan(app: FastAPI):
             logger.warning(f"Google connectors registration failed: {e}")
 
         logger.info("Initializing chat service (with soul integration)...")
+        person_intelligence_service = PersonIntelligenceService(
+            base_dir=BASE_DIR / "database" / "social",
+            graph_service=graph_service,
+        )
+        social_memory_service = SocialMemoryService(
+            person_intelligence_service=person_intelligence_service,
+            emotional_intelligence_service=emotional_intelligence_service,
+        )
+        social_assistant_service = SocialAssistantService(
+            person_intelligence_service=person_intelligence_service,
+        )
         chat_service = ChatService(
             groq_service=groq_service,
             gemini_service=gemini_service,
@@ -836,10 +862,29 @@ async def lifespan(app: FastAPI):
             context_awareness_service=context_awareness_service,
             introspection_service=introspection_service,
             graph_service=graph_service,
+            person_intelligence_service=person_intelligence_service,
+            social_memory_service=social_memory_service,
+            social_assistant_service=social_assistant_service,
         )
         chat_service._ltm = long_term_memory
         chat_service._goals = goal_service
         logger.info("Chat service initialized (soul-integrated + Tier 1)")
+
+        try:
+            from app.services.email_draft_manager import get_draft_manager
+
+            get_draft_manager().add_create_observer(
+                lambda draft: social_memory_service.record_email_draft(
+                    draft_id=str(draft.get("id") or ""),
+                    session_id=str(draft.get("session_id") or "default"),
+                    to=str(draft.get("to") or ""),
+                    subject=str(draft.get("subject") or ""),
+                    body=str(draft.get("body") or ""),
+                    background=True,
+                )
+            )
+        except Exception as e:
+            logger.warning("Tier 7 email draft observer init failed: %s", e)
 
         logger.info("Initializing Telegram service...")
         try:
@@ -1006,6 +1051,7 @@ async def lifespan(app: FastAPI):
                     goal_service=goal_service,
                     reminder_service=reminder_service,
                     self_learning_service=self_learning_service,
+                    social_memory_service=social_memory_service,
                 )
                 logger.info("Android companion service initialized")
             else:
@@ -1026,6 +1072,7 @@ async def lifespan(app: FastAPI):
                     stt_service=stt_service,
                     voice_service=voice_service,
                     osint_service=phone_osint_service,
+                    social_memory_service=social_memory_service,
                 )
                 if phone_call_service.is_configured:
                     logger.info("Phone call service initialized")
@@ -2329,6 +2376,146 @@ async def get_chat_history(session_id: str):
         raise HTTPException(status_code=500, detail=f"Error retrieving history: {str(e)}")
 
 
+def _require_people_service() -> PersonIntelligenceService:
+    if not person_intelligence_service:
+        raise HTTPException(status_code=503, detail="People intelligence service not initialized")
+    return person_intelligence_service
+
+
+def _require_social_assistant_service() -> SocialAssistantService:
+    if not social_assistant_service:
+        raise HTTPException(status_code=503, detail="Social assistant service not initialized")
+    return social_assistant_service
+
+
+@app.get("/people")
+async def list_people(query: str = "", include_suppressed: bool = False, limit: int = 100):
+    service = _require_people_service()
+    return {"people": service.list_people(query=query, include_suppressed=include_suppressed, limit=limit)}
+
+
+@app.get("/people/lookup")
+async def lookup_people(query: str):
+    service = _require_people_service()
+    return {"people": service.lookup_people(query)}
+
+
+@app.get("/people/review-queue")
+async def list_people_review_queue(status: str = "pending"):
+    service = _require_people_service()
+    return {"reviews": service.list_review_queue(status=status)}
+
+
+@app.get("/people/{person_id}")
+async def get_person(person_id: str):
+    service = _require_people_service()
+    try:
+        return service.get_person(person_id)
+    except KeyError:
+        raise HTTPException(status_code=404, detail="Person not found")
+
+
+@app.get("/people/{person_id}/interactions")
+async def get_person_interactions(person_id: str, limit: int = 50):
+    service = _require_people_service()
+    try:
+        return {"interactions": service.get_person_interactions(person_id, limit=limit)}
+    except KeyError:
+        raise HTTPException(status_code=404, detail="Person not found")
+
+
+@app.get("/people/{person_id}/audit")
+async def get_person_audit(person_id: str, limit: int = 100):
+    service = _require_people_service()
+    try:
+        return {"audit": service.get_person_audit(person_id, limit=limit)}
+    except KeyError:
+        raise HTTPException(status_code=404, detail="Person not found")
+
+
+@app.get("/people/{person_id}/export")
+async def export_person(person_id: str):
+    service = _require_people_service()
+    try:
+        return service.export_person(person_id)
+    except KeyError:
+        raise HTTPException(status_code=404, detail="Person not found")
+
+
+@app.post("/people/merge")
+async def merge_people(request: PersonMergeRequest):
+    service = _require_people_service()
+    try:
+        return {
+            "person": service.merge_people(
+                request.primary_person_id,
+                request.duplicate_person_id,
+                reason=request.reason,
+            )
+        }
+    except KeyError:
+        raise HTTPException(status_code=404, detail="Person not found")
+
+
+@app.post("/people/review-queue/{review_id}/resolve")
+async def resolve_people_review(review_id: str, request: PersonReviewResolveRequest):
+    service = _require_people_service()
+    try:
+        return service.resolve_review_candidate(
+            review_id,
+            action=request.action,
+            target_person_id=request.target_person_id,
+            reason=request.reason,
+        )
+    except KeyError:
+        raise HTTPException(status_code=404, detail="Review or person not found")
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.post("/people/{person_id}/suppress")
+async def suppress_person(person_id: str, request: PersonSuppressRequest):
+    service = _require_people_service()
+    try:
+        return {"person": service.suppress_person(person_id, suppressed=request.suppressed, reason=request.reason)}
+    except KeyError:
+        raise HTTPException(status_code=404, detail="Person not found")
+
+
+@app.delete("/people/{person_id}")
+async def delete_person(person_id: str, reason: str = ""):
+    service = _require_people_service()
+    try:
+        service.delete_person(person_id, reason=reason)
+    except KeyError:
+        raise HTTPException(status_code=404, detail="Person not found")
+    return {"deleted": True, "person_id": person_id}
+
+
+@app.get("/social/brief")
+async def get_social_brief(person_id: str = "", query: str = ""):
+    service = _require_social_assistant_service()
+    return service.get_social_brief(person_id=person_id or None, query=query)
+
+
+@app.get("/social/health")
+async def get_social_health():
+    service = _require_people_service()
+    return service.get_store_health()
+
+
+@app.get("/social/graph/snapshot")
+async def get_social_graph_snapshot():
+    service = _require_people_service()
+    return service.get_graph_snapshot()
+
+
+@app.post("/social/admin/rebuild")
+async def rebuild_social_state():
+    service = _require_people_service()
+    return service.rebuild_derived_state()
+
+
 @app.post("/automation/run", response_model=AutomationResponse)
 async def automation_run(request: AutomationRequest):
     if not automation_service:
@@ -2873,6 +3060,12 @@ def _require_desktop_companion() -> DesktopCompanionService:
     return desktop_companion_service
 
 
+def _require_desktop_live_stream() -> DesktopLiveStreamService:
+    if not desktop_live_stream_service:
+        raise HTTPException(status_code=503, detail="Desktop live stream service not initialized")
+    return desktop_live_stream_service
+
+
 def _require_trusted_desktop_session(request: Request) -> Dict[str, Any]:
     svc = _require_desktop_companion()
     device_id, device_name = _get_device_info(request)
@@ -2925,7 +3118,72 @@ async def desktop_trust_status(req: Request):
 async def desktop_trust_lock(req: Request):
     svc = _require_desktop_companion()
     ok = svc.lock_session(_get_remote_control_token(req), reason="locked_by_user")
+    try:
+        _require_desktop_live_stream().stop_for_token(_get_remote_control_token(req), reason="locked_by_user")
+    except HTTPException:
+        pass
     return {"ok": ok}
+
+
+@app.post("/desktop/live/session", response_model=DesktopLiveSessionResponse)
+async def desktop_live_session(req: Request):
+    trusted = _require_existing_trusted_desktop_session(req)
+    device_id, device_name = _get_device_info(req)
+    try:
+        return _require_desktop_live_stream().create_or_resume_session(
+            trusted_session=trusted,
+            device_id=device_id,
+            device_name=device_name,
+        )
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc))
+    except RuntimeError as exc:
+        raise HTTPException(status_code=503, detail=str(exc))
+
+
+@app.get("/desktop/live/status", response_model=DesktopLiveStatusResponse)
+async def desktop_live_status(req: Request):
+    device_id, _device_name = _get_device_info(req)
+    trusted = None
+    remote_token = _get_remote_control_token(req)
+    if remote_token:
+        trusted = _require_desktop_companion().get_session(remote_token)
+    return _require_desktop_live_stream().get_status(trusted_session=trusted, device_id=device_id)
+
+
+@app.post("/desktop/live/offer", response_model=DesktopLiveOfferResponse)
+async def desktop_live_offer(request: DesktopLiveOfferRequest, req: Request):
+    trusted = _require_existing_trusted_desktop_session(req)
+    device_id, _device_name = _get_device_info(req)
+    try:
+        return await _require_desktop_live_stream().process_offer(
+            trusted_session=trusted,
+            device_id=device_id,
+            live_session_id=request.live_session_id,
+            sdp=request.sdp,
+            sdp_type=request.type,
+        )
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+    except RuntimeError as exc:
+        raise HTTPException(status_code=503, detail=str(exc))
+
+
+@app.post("/desktop/live/stop", response_model=DesktopLiveStatusResponse)
+async def desktop_live_stop(request: DesktopLiveStopRequest, req: Request):
+    trusted = _require_existing_trusted_desktop_session(req)
+    device_id, _device_name = _get_device_info(req)
+    try:
+        return _require_desktop_live_stream().stop_session(
+            trusted_session=trusted,
+            device_id=device_id,
+            live_session_id=request.live_session_id,
+            reason="client_stop",
+        )
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc))
 
 
 @app.post("/desktop/watch/session", response_model=DesktopWatchSessionResponse)
@@ -3113,6 +3371,10 @@ async def desktop_control_socket(websocket: WebSocket, session_id: str):
                 )
                 await websocket.send_json({"type": "snapshot", **snapshot})
             elif message_type == "lock":
+                try:
+                    _require_desktop_live_stream().stop_for_token(session["remote_control_token"], reason="locked_from_socket")
+                except HTTPException:
+                    pass
                 desktop_companion_service.lock_session(session["remote_control_token"], reason="locked_from_socket")
                 await websocket.send_json({"type": "locked"})
                 await websocket.close(code=1000)
@@ -5288,6 +5550,7 @@ async def overnight_report(run_id: str):
 # BROWSER AUTOMATION ENDPOINTS (Tier 4.2)
 # ------------------------------------------------------------
 desktop_companion_service = None
+desktop_live_stream_service = None
 browser_automation = None
 browser_agent_service = None
 
