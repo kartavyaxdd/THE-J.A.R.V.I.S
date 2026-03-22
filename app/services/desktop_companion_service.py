@@ -217,7 +217,8 @@ class DesktopCompanionService:
         text = json.dumps(str(action.get("text", "")))
         key = json.dumps(str(action.get("key", "")))
         hotkey = action.get("keys") or []
-        delta = int(action.get("delta", 120))
+        delta_value = action.get("delta")
+        delta = int(delta_value if delta_value is not None else 120)
 
         ps_hotkey = "$null"
         if isinstance(hotkey, list) and hotkey:

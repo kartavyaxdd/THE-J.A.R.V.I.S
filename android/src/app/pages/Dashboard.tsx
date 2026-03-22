@@ -24,6 +24,7 @@ import { MetricCard } from "../components/jarvis/MetricCard";
 import { StatusChip } from "../components/jarvis/StatusChip";
 import { CommandBar } from "../components/jarvis/CommandBar";
 import { ActivityItem } from "../components/jarvis/ActivityItem";
+import { getAssistantReadinessSteps, getAssistantRuntimeAlert } from "../lib/assistantReadiness";
 import {
   formatRelativeTime,
   isUnavailableError,
@@ -38,6 +39,7 @@ import {
   type SoulStateResponse,
 } from "../lib/jarvis";
 import { getMissionFeed, recordMissionEvent, subscribeMissionFeed, type MissionEvent } from "../lib/missionFeed";
+import { addAssistantListener, getAssistantState, isAssistantNativeAvailable, summonAssistant, type AssistantSnapshot } from "../lib/assistantNative";
 
 export function Dashboard() {
   const navigate = useNavigate();
@@ -53,6 +55,7 @@ export function Dashboard() {
   const [sessions, setSessions] = useState<ChatSessionRecord[]>([]);
   const [workflowCount, setWorkflowCount] = useState(0);
   const [desktopTrust, setDesktopTrust] = useState<DesktopTrustStatusResponse | null>(null);
+  const [assistant, setAssistant] = useState<AssistantSnapshot | null>(null);
   const [missionFeed, setMissionFeed] = useState<MissionEvent[]>(getMissionFeed().slice(0, 4));
   const [commandResult, setCommandResult] = useState("");
   const [soulUnavailable, setSoulUnavailable] = useState(false);
@@ -134,6 +137,9 @@ export function Dashboard() {
         if (trustResult.status === "fulfilled") {
           setDesktopTrust(trustResult.value);
         }
+        if (isAssistantNativeAvailable()) {
+          setAssistant(await getAssistantState().catch(() => null));
+        }
       } catch (loadError) {
         if (!cancelled) {
           setError(normalizeError(loadError));
@@ -153,10 +159,36 @@ export function Dashboard() {
     };
   }, []);
 
+  useEffect(() => {
+    if (!isAssistantNativeAvailable()) {
+      return;
+    }
+    let disposed = false;
+    let subscription: { remove: () => Promise<void> } | null = null;
+    void addAssistantListener("assistant_state", (payload) => {
+      if (disposed) {
+        return;
+      }
+      setAssistant(payload as AssistantSnapshot);
+    }).then((nextSubscription) => {
+      subscription = nextSubscription || null;
+    });
+
+    return () => {
+      disposed = true;
+      if (subscription) {
+        void subscription.remove();
+      }
+    };
+  }, []);
+
   const greeting = time.getHours() < 12 ? "Good morning" : time.getHours() < 18 ? "Good afternoon" : "Good evening";
   const serviceEntries = Object.entries(health?.services || {});
   const onlineServices = serviceEntries.filter(([, value]) => value).length;
   const topGoals = goals.slice(0, 3);
+  const assistantLaunchBlockers = assistant?.launchReadiness?.blockers || [];
+  const assistantReadinessSteps = getAssistantReadinessSteps(assistant);
+  const assistantRuntimeAlert = getAssistantRuntimeAlert(assistant);
   const recentActivity = [
     ...browserRuns.slice(0, 2).map((run) => ({
       icon: Globe,
@@ -252,40 +284,37 @@ export function Dashboard() {
   const quickActions = useMemo(
     () => [
       {
-        label: "Show Desktop",
-        icon: Monitor,
-        onClick: () => navigate("/desktop"),
+        label: "Talk",
+        icon: Mic,
+        onClick: () => (isAssistantNativeAvailable() ? void summonAssistant("voice") : navigate("/voice")),
       },
       {
-        label: "Summarize Screen",
+        label: "Type",
+        icon: MessageSquare,
+        onClick: () => navigate("/chat"),
+      },
+      {
+        label: "Act",
         icon: Sparkles,
-        onClick: () =>
-          desktopTrust?.trusted
-            ? handleAssistantCommand("Summarize what is happening on my desktop right now.")
-            : navigate("/desktop"),
+        onClick: () => handleAssistantCommand("Help me take the next high-value action right now."),
       },
       {
-        label: "Open Browser",
+        label: "Browser",
         icon: Globe,
         onClick: () => navigate("/browser"),
       },
       {
-        label: "Focus Session",
+        label: "Desktop",
+        icon: Monitor,
+        onClick: () => navigate("/desktop"),
+      },
+      {
+        label: "Memory",
         icon: Workflow,
-        onClick: () => handleAssistantCommand("Create a focused 45 minute study session plan for me."),
-      },
-      {
-        label: "Voice Console",
-        icon: Mic,
-        onClick: () => navigate("/voice"),
-      },
-      {
-        label: "Review Feed",
-        icon: Activity,
-        onClick: () => navigate("/activity"),
+        onClick: () => navigate("/memory"),
       },
     ],
-    [desktopTrust?.trusted, navigate],
+    [navigate],
   );
 
   return (
@@ -308,6 +337,12 @@ export function Dashboard() {
         <div className="flex items-center gap-2 mt-3">
           <StatusChip label={health?.status === "healthy" ? "Systems Nominal" : "Degraded"} status={health?.status === "healthy" ? "active" : "warning"} pulse />
           <StatusChip label={desktopTrust?.trusted ? "Desktop Trusted" : "Desktop Locked"} status={desktopTrust?.trusted ? "success" : "warning"} />
+          {assistant && (
+            <StatusChip
+              label={assistantLaunchBlockers.length === 0 ? "Assistant Ready" : `${assistantLaunchBlockers.length} Assistant Gates`}
+              status={assistantLaunchBlockers.length === 0 ? "success" : "warning"}
+            />
+          )}
         </div>
       </div>
 
@@ -324,6 +359,24 @@ export function Dashboard() {
             <BellRing className="w-4 h-4" />
             <span className="text-xs">{error}</span>
           </div>
+        </GlassPanel>
+      )}
+
+      {assistantRuntimeAlert && (
+        <GlassPanel className="p-4">
+          <div
+            className={`text-[11px] ${
+              assistantRuntimeAlert.tone === "error"
+                ? "text-[#ffb3c1]"
+                : assistantRuntimeAlert.tone === "warning"
+                  ? "text-[#ffcf70]"
+                  : "text-[#8de7ff]"
+            }`}
+            style={{ fontWeight: 600 }}
+          >
+            {assistantRuntimeAlert.title}
+          </div>
+          <div className="text-[11px] text-[#a0a0b8] mt-1 leading-relaxed">{assistantRuntimeAlert.description}</div>
         </GlassPanel>
       )}
 
@@ -363,10 +416,37 @@ export function Dashboard() {
             <Shield className="w-3.5 h-3.5 text-[#00e676]" />
             <span className="text-xs text-white" style={{ fontWeight: 500 }}>Companion State</span>
           </div>
-          <div className="text-[12px] text-[#e2e2ea]">{desktopTrust?.trusted ? "Trusted desktop link active" : "Remote control locked"}</div>
+          <div className="text-[12px] text-[#e2e2ea]">{assistant ? `Assistant ${assistant.state}` : desktopTrust?.trusted ? "Trusted desktop link active" : "Remote control locked"}</div>
           <div className="text-[11px] text-[#6b6b80] mt-1">
-            {desktopTrust?.trusted ? `${desktopTrust.seconds_remaining}s remaining on the current trust window.` : `${reminders.length} reminders and ${browserRuns.length} recent automations waiting.`}
+            {assistant
+              ? assistantLaunchBlockers.length === 0
+                ? assistant.launchReadiness?.summary || "Voice, notification, and launch surfaces are ready on this phone."
+                : `Needs attention: ${assistantLaunchBlockers.join(", ")}.`
+              : desktopTrust?.trusted
+                ? `${desktopTrust.seconds_remaining}s remaining on the current trust window.`
+                : `${reminders.length} reminders and ${browserRuns.length} recent automations waiting.`}
           </div>
+          {assistant && (
+            <div className="mt-3 rounded-2xl border border-[rgba(255,255,255,0.04)] bg-[rgba(255,255,255,0.02)] px-3 py-3">
+              <div className="flex items-center justify-between gap-3">
+                <div>
+                  <div className="text-[11px] text-[#e2e2ea]">Entry surface</div>
+                  <div className="text-[10px] text-[#6b6b80] mt-0.5">{assistant.launchReadiness?.entrySurfaceLabel || "Setup required"}</div>
+                </div>
+                <button
+                  onClick={() => navigate("/voice")}
+                  className="px-3 py-1.5 rounded-xl bg-[rgba(0,212,255,0.1)] text-[#00d4ff] text-[10px] border border-[rgba(0,212,255,0.18)]"
+                >
+                  Open runtime
+                </button>
+              </div>
+              {assistantReadinessSteps.length > 0 && (
+                <div className="mt-2 text-[10px] text-[#d7c798] leading-relaxed">
+                  Next fix: {assistantReadinessSteps[0].title}
+                </div>
+              )}
+            </div>
+          )}
         </GlassPanel>
       </div>
 

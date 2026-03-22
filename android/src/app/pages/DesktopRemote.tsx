@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { Capacitor } from "@capacitor/core";
 import {
   BellRing,
   Eye,
@@ -37,6 +38,78 @@ type ControlResult = {
   error?: string;
 };
 
+function getNormalizedSurfacePoint(event: React.MouseEvent<HTMLImageElement | HTMLVideoElement>) {
+  const element = event.currentTarget;
+  const bounds = element.getBoundingClientRect();
+  const localX = event.clientX - bounds.left;
+  const localY = event.clientY - bounds.top;
+
+  let mediaWidth = 0;
+  let mediaHeight = 0;
+  if (element instanceof HTMLVideoElement) {
+    mediaWidth = element.videoWidth;
+    mediaHeight = element.videoHeight;
+  } else {
+    mediaWidth = element.naturalWidth;
+    mediaHeight = element.naturalHeight;
+  }
+
+  if (mediaWidth <= 0 || mediaHeight <= 0 || bounds.width <= 0 || bounds.height <= 0) {
+    return {
+      x: Math.min(1, Math.max(0, localX / Math.max(bounds.width, 1))),
+      y: Math.min(1, Math.max(0, localY / Math.max(bounds.height, 1))),
+    };
+  }
+
+  const mediaAspect = mediaWidth / mediaHeight;
+  const boxAspect = bounds.width / bounds.height;
+
+  let renderedWidth = bounds.width;
+  let renderedHeight = bounds.height;
+  let offsetX = 0;
+  let offsetY = 0;
+
+  if (mediaAspect > boxAspect) {
+    renderedHeight = bounds.height;
+    renderedWidth = renderedHeight * mediaAspect;
+    offsetX = (renderedWidth - bounds.width) / 2;
+  } else {
+    renderedWidth = bounds.width;
+    renderedHeight = renderedWidth / mediaAspect;
+    offsetY = (renderedHeight - bounds.height) / 2;
+  }
+
+  const x = Math.min(1, Math.max(0, (localX + offsetX) / Math.max(renderedWidth, 1)));
+  const y = Math.min(1, Math.max(0, (localY + offsetY) / Math.max(renderedHeight, 1)));
+  return { x, y };
+}
+
+function describeLiveFallback(reason: string) {
+  switch ((reason || "").trim().toLowerCase()) {
+    case "connect_timeout":
+      return "Live video is taking too long to start. Using semantic snapshots for now.";
+    case "peer_disconnected":
+    case "ice_disconnected":
+      return "Desktop live video briefly disconnected. Falling back to semantic snapshots.";
+    case "peer_failed":
+    case "ice_failed":
+      return "Desktop live negotiation failed. Falling back to semantic snapshots.";
+    case "client_stop":
+      return "Desktop live session stopped.";
+    default:
+      return reason || "Live video is unavailable. Falling back to semantic snapshots.";
+  }
+}
+
+function shouldShowTopLevelDesktopError(reason: string) {
+  const normalized = (reason || "").trim().toLowerCase();
+  return (
+    normalized.includes("could not reach jarvis backend") ||
+    normalized.includes("not configured") ||
+    normalized.includes("unavailable")
+  );
+}
+
 const INITIAL_LIVE_STATE: DesktopLiveSnapshot = {
   mode: "idle",
   liveSessionId: "",
@@ -45,6 +118,20 @@ const INITIAL_LIVE_STATE: DesktopLiveSnapshot = {
   lastError: "",
   stream: null,
   status: null,
+  debug: {
+    trackAttached: false,
+    playbackConfirmed: false,
+    lastVideoEvent: "",
+    videoReadyState: 0,
+    videoWidth: 0,
+    videoHeight: 0,
+    bytesReceived: 0,
+    framesDecoded: 0,
+    keyFramesDecoded: 0,
+    packetsLost: 0,
+    decoderImplementation: "",
+    candidatePair: "",
+  },
 };
 
 export function DesktopRemote() {
@@ -68,52 +155,68 @@ export function DesktopRemote() {
   const liveRuntimeRef = useRef<ReturnType<typeof createDesktopLiveRuntime> | null>(null);
   const watchSessionRef = useRef<DesktopWatchSessionResponse | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
+  const liveSnapshotRef = useRef<DesktopLiveSnapshot>(INITIAL_LIVE_STATE);
 
   const imageSource = snapshot?.image_base64 ? `data:image/jpeg;base64,${snapshot.image_base64}` : "";
   const desktopMode: DesktopLiveMode | "locked" = !trust?.trusted ? "locked" : liveState.mode;
+  const liveDebug = liveState.debug ?? INITIAL_LIVE_STATE.debug;
 
   function handleLiveStateChange(nextState: DesktopLiveSnapshot) {
+    const previousState = liveSnapshotRef.current;
+    liveSnapshotRef.current = nextState;
     setLiveState(nextState);
 
     if (nextState.mode === "live") {
-      setError("");
-      setSignalReason("Live desktop video is active.");
-      closeSignalSocket();
-      void refreshSnapshot();
-      recordMissionEvent({
-        category: "desktop",
-        status: "success",
-        title: "Live desktop connected",
-        description: "Desktop video is now streaming to the phone.",
-        source: "desktop-live",
-      });
+      if (previousState.mode !== "live") {
+        setError("");
+        closeSignalSocket(false);
+        setSignalStatus("connected");
+        setSignalReason("Live desktop video is active.");
+        recordMissionEvent({
+          category: "desktop",
+          status: "success",
+          title: "Live desktop connected",
+          description: "Desktop video is now streaming to the phone.",
+          source: "desktop-live",
+        });
+      }
       return;
     }
 
     if (nextState.mode === "connecting") {
-      setSignalReason("Negotiating live desktop video...");
-      closeSignalSocket();
+      if (previousState.mode !== "connecting") {
+        setError("");
+        closeSignalSocket(false);
+        setSignalStatus("connecting");
+        setSignalReason("Negotiating live desktop video...");
+      }
       return;
     }
 
     if (nextState.mode === "fallback_snapshot") {
-      setError(nextState.lastError || "");
-      setSignalReason("Live video is unavailable. Falling back to semantic snapshots.");
-      if (watchSessionRef.current) {
-        connectFallbackWatchSocket(watchSessionRef.current);
+      const fallbackChanged =
+        previousState.mode !== "fallback_snapshot" || previousState.lastError !== nextState.lastError;
+      if (fallbackChanged) {
+        setError(shouldShowTopLevelDesktopError(nextState.lastError) ? nextState.lastError : "");
+        setSignalStatus("offline");
+        setSignalReason(describeLiveFallback(nextState.lastError));
+        if (watchSessionRef.current) {
+          connectFallbackWatchSocket(watchSessionRef.current);
+        } else {
+          void refreshSnapshot();
+        }
+        recordMissionEvent({
+          category: "desktop",
+          status: "warning",
+          title: "Desktop live fallback active",
+          description: nextState.lastError || "Using semantic snapshots instead of live video.",
+          source: "desktop-live",
+        });
       }
-      void refreshSnapshot();
-      recordMissionEvent({
-        category: "desktop",
-        status: "warning",
-        title: "Desktop live fallback active",
-        description: nextState.lastError || "Using semantic snapshots instead of live video.",
-        source: "desktop-live",
-      });
       return;
     }
 
-    if (nextState.mode === "error") {
+    if (nextState.mode === "error" && (previousState.mode !== "error" || previousState.lastError !== nextState.lastError)) {
       setError(nextState.lastError || "Desktop live stream failed.");
     }
   }
@@ -127,23 +230,74 @@ export function DesktopRemote() {
       return;
     }
     const node = videoRef.current;
+    node.autoplay = true;
+    node.muted = true;
+    node.playsInline = true;
     node.srcObject = liveState.stream || null;
+    const reportVideoEvent = (type: string, extra?: { error?: string }) => {
+      liveRuntimeRef.current?.reportVideoEvent({
+        type,
+        readyState: node.readyState,
+        videoWidth: node.videoWidth,
+        videoHeight: node.videoHeight,
+        error: extra?.error,
+      });
+    };
+    reportVideoEvent("stream_bound");
+
+    const handleLoadedMetadata = () => reportVideoEvent("loadedmetadata");
+    const handleLoadedData = () => reportVideoEvent("loadeddata");
+    const handleCanPlay = () => reportVideoEvent("canplay");
+    const handlePlaying = () => reportVideoEvent("playing");
+    const handleWaiting = () => reportVideoEvent("waiting");
+    const handleStalled = () => reportVideoEvent("stalled");
+    const handleError = () => {
+      const mediaError = node.error;
+      const message = mediaError ? `video_error_${mediaError.code}` : "video_error";
+      reportVideoEvent("error", { error: message });
+    };
+
+    node.addEventListener("loadedmetadata", handleLoadedMetadata);
+    node.addEventListener("loadeddata", handleLoadedData);
+    node.addEventListener("canplay", handleCanPlay);
+    node.addEventListener("playing", handlePlaying);
+    node.addEventListener("waiting", handleWaiting);
+    node.addEventListener("stalled", handleStalled);
+    node.addEventListener("error", handleError);
     if (liveState.stream) {
       const playPromise = node.play();
       if (playPromise && typeof playPromise.catch === "function") {
-        playPromise.catch(() => undefined);
+        playPromise.then(() => {
+          reportVideoEvent("play_promise_resolved");
+        });
+        playPromise.catch((playError) => {
+          reportVideoEvent("play_rejected", { error: normalizeError(playError) });
+        });
       }
+    } else {
+      reportVideoEvent("stream_cleared");
     }
-  }, [liveState.stream]);
+    return () => {
+      node.removeEventListener("loadedmetadata", handleLoadedMetadata);
+      node.removeEventListener("loadeddata", handleLoadedData);
+      node.removeEventListener("canplay", handleCanPlay);
+      node.removeEventListener("playing", handlePlaying);
+      node.removeEventListener("waiting", handleWaiting);
+      node.removeEventListener("stalled", handleStalled);
+      node.removeEventListener("error", handleError);
+    };
+  }, [desktopMode, liveState.stream]);
 
-  function closeSignalSocket() {
+  function closeSignalSocket(resetStatus = true) {
     if (snapshotTimerRef.current) {
       window.clearInterval(snapshotTimerRef.current);
       snapshotTimerRef.current = null;
     }
     signalSocketRef.current?.close();
     signalSocketRef.current = null;
-    setSignalStatus("offline");
+    if (resetStatus) {
+      setSignalStatus("offline");
+    }
   }
 
   function closeControlSocket() {
@@ -177,6 +331,7 @@ export function DesktopRemote() {
       const trustStatus = await jarvisApi.desktopTrustStatus();
       setTrust(trustStatus);
       if (!trustStatus.trusted) {
+        clearRemoteControlToken();
         setSnapshot(null);
         await teardownDesktopChannels(false);
         return;
@@ -196,6 +351,7 @@ export function DesktopRemote() {
   }
 
   async function createWatchSession() {
+    setError("");
     const nextSession = await jarvisApi.desktopWatchSession("webrtc");
     setWatchSession(nextSession);
     watchSessionRef.current = nextSession;
@@ -267,6 +423,12 @@ export function DesktopRemote() {
   }
 
   function connectControlSocket(session: DesktopWatchSessionResponse) {
+    if (Capacitor.isNativePlatform()) {
+      closeControlSocket();
+      setControlStatus("connected");
+      return;
+    }
+
     closeControlSocket();
 
     const remoteToken = getRemoteControlToken();
@@ -321,6 +483,7 @@ export function DesktopRemote() {
       const trustStatus = await jarvisApi.desktopTrustStatus();
       setTrust(trustStatus);
       if (!trustStatus.trusted) {
+        clearRemoteControlToken();
         setSnapshot(null);
         setSignalReason("Unlock trusted desktop control to start live view.");
         await teardownDesktopChannels(false);
@@ -427,31 +590,54 @@ export function DesktopRemote() {
     }
   }
 
-  function sendControl(payload: Record<string, unknown>) {
+  async function sendControl(payload: Record<string, unknown>) {
     if (!trust?.trusted) {
       setError("Unlock a trusted desktop session before sending controls.");
       return;
     }
-    if (controlSocketRef.current?.readyState !== WebSocket.OPEN) {
-      setError("Desktop control channel is offline.");
+    const useSocket = !Capacitor.isNativePlatform() && controlSocketRef.current?.readyState === WebSocket.OPEN;
+    if (useSocket) {
+      controlSocketRef.current?.send(JSON.stringify({ type: "control", payload }));
+      setControlStatus("connected");
+      setLastControl({ status: "pending", action: String(payload.action || "") });
+      recordMissionEvent({
+        category: "desktop",
+        status: "active",
+        title: "Desktop control sent",
+        description: String(payload.action || "control"),
+        source: "desktop-control",
+      });
       return;
     }
-    controlSocketRef.current.send(JSON.stringify({ type: "control", payload }));
-    setLastControl({ status: "pending", action: String(payload.action || "") });
-    recordMissionEvent({
-      category: "desktop",
-      status: "active",
-      title: "Desktop control sent",
-      description: String(payload.action || "control"),
-      source: "desktop-control",
-    });
+    try {
+      setError("");
+      setLastControl({ status: "pending", action: String(payload.action || "") });
+      const result = await jarvisApi.desktopControlAction(payload as any);
+      setControlStatus("connected");
+      setLastControl(result);
+      if (result.status === "ok") {
+        if (desktopMode !== "live") {
+          requestSnapshot("brief");
+        }
+      } else if (result.error) {
+        setError(result.error);
+      }
+      recordMissionEvent({
+        category: "desktop",
+        status: result.status === "ok" ? "success" : "error",
+        title: "Desktop control sent",
+        description: String(payload.action || "control"),
+        source: "desktop-control",
+      });
+    } catch (controlError) {
+      setControlStatus("error");
+      setError(normalizeError(controlError));
+    }
   }
 
   function handleSurfaceClick(event: React.MouseEvent<HTMLImageElement | HTMLVideoElement>) {
-    const bounds = event.currentTarget.getBoundingClientRect();
-    const x = Math.min(1, Math.max(0, (event.clientX - bounds.left) / bounds.width));
-    const y = Math.min(1, Math.max(0, (event.clientY - bounds.top) / bounds.height));
-    sendControl({ action: "click", x, y });
+    const { x, y } = getNormalizedSurfacePoint(event);
+    void sendControl({ action: "click", x, y });
   }
 
   const sessionStats = useMemo(
@@ -461,8 +647,21 @@ export function DesktopRemote() {
       { label: "Live", value: desktopMode },
       { label: "Control", value: controlStatus },
       { label: "Snapshot", value: snapshot?.captured_at ? formatRelativeTime(snapshot.captured_at) : "Unavailable" },
+      {
+        label: "Decode",
+        value: liveDebug.framesDecoded > 0 ? `${liveDebug.framesDecoded} frames` : liveDebug.trackAttached ? "Track attached" : "No track",
+      },
     ],
-    [controlStatus, desktopMode, snapshot?.captured_at, trust?.device_name, trust?.seconds_remaining, trust?.trusted],
+    [
+      controlStatus,
+      desktopMode,
+      liveDebug.framesDecoded,
+      liveDebug.trackAttached,
+      snapshot?.captured_at,
+      trust?.device_name,
+      trust?.seconds_remaining,
+      trust?.trusted,
+    ],
   );
 
   const statusLabel =
@@ -521,6 +720,11 @@ export function DesktopRemote() {
           </div>
           <div className="text-[12px] text-[#d7d7e0] capitalize">{desktopMode.replace(/_/g, " ")}</div>
           <div className="text-[11px] text-[#6b6b80] mt-1">{signalReason || "Desktop live video will fall back to semantic snapshots if negotiation fails."}</div>
+          <div className="text-[10px] text-[#6b6b80] mt-2">
+            {liveDebug.lastVideoEvent
+              ? `Video: ${liveDebug.lastVideoEvent} / readyState ${liveDebug.videoReadyState}`
+              : "Video element waiting for media."}
+          </div>
         </GlassPanel>
       </div>
 
@@ -576,7 +780,7 @@ export function DesktopRemote() {
           )}
           <div className="absolute bottom-4 right-4 flex gap-1.5">
             <button
-              onClick={() => sendControl({ action: "double_click", x: 0.5, y: 0.5 })}
+              onClick={() => void sendControl({ action: "double_click", x: 0.5, y: 0.5 })}
               className="p-1.5 rounded-md bg-[#12121a]/90 border border-[rgba(255,255,255,0.06)] text-[#6b6b80]"
             >
               <Pointer className="w-3.5 h-3.5" />
@@ -619,6 +823,18 @@ export function DesktopRemote() {
               <span className="text-[11px] text-[#a0a0b8]">{item.value}</span>
             </div>
           ))}
+        </div>
+        <div className="mt-3 pt-3 border-t border-[rgba(255,255,255,0.04)] space-y-1 text-[10px] text-[#6b6b80]">
+          <div>
+            Video stats: {liveDebug.bytesReceived} bytes / {liveDebug.framesDecoded} decoded / {liveDebug.keyFramesDecoded} keyframes
+          </div>
+          <div>
+            Size: {liveDebug.videoWidth || 0}x{liveDebug.videoHeight || 0}
+            {liveDebug.decoderImplementation ? ` / ${liveDebug.decoderImplementation}` : ""}
+          </div>
+          <div>
+            Path: {liveDebug.candidatePair || "No selected candidate pair yet"}
+          </div>
         </div>
       </GlassPanel>
 
@@ -687,7 +903,7 @@ export function DesktopRemote() {
           />
           <button
             onClick={() => {
-              sendControl({ action: "type_text", text: textToType });
+              void sendControl({ action: "type_text", text: textToType });
               setTextToType("");
             }}
             disabled={!trust?.trusted || !textToType.trim()}
@@ -698,37 +914,37 @@ export function DesktopRemote() {
         </div>
         <div className="grid grid-cols-3 gap-2">
           <button
-            onClick={() => sendControl({ action: "send_key", key: "{ENTER}" })}
+            onClick={() => void sendControl({ action: "send_key", key: "{ENTER}" })}
             className="px-3 py-2.5 rounded-xl text-[11px] text-[#a0a0b8] bg-[rgba(255,255,255,0.02)] border border-[rgba(255,255,255,0.04)]"
           >
             Enter
           </button>
           <button
-            onClick={() => sendControl({ action: "send_key", key: "{ESC}" })}
+            onClick={() => void sendControl({ action: "send_key", key: "{ESC}" })}
             className="px-3 py-2.5 rounded-xl text-[11px] text-[#a0a0b8] bg-[rgba(255,255,255,0.02)] border border-[rgba(255,255,255,0.04)]"
           >
             Esc
           </button>
           <button
-            onClick={() => sendControl({ action: "hotkey", keys: ["ctrl", "l"] })}
+            onClick={() => void sendControl({ action: "hotkey", keys: ["ctrl", "l"] })}
             className="px-3 py-2.5 rounded-xl text-[11px] text-[#a0a0b8] bg-[rgba(255,255,255,0.02)] border border-[rgba(255,255,255,0.04)]"
           >
             Ctrl+L
           </button>
           <button
-            onClick={() => sendControl({ action: "scroll", delta: 240 })}
+            onClick={() => void sendControl({ action: "scroll", delta: 240 })}
             className="px-3 py-2.5 rounded-xl text-[11px] text-[#a0a0b8] bg-[rgba(255,255,255,0.02)] border border-[rgba(255,255,255,0.04)]"
           >
             Scroll Up
           </button>
           <button
-            onClick={() => sendControl({ action: "scroll", delta: -240 })}
+            onClick={() => void sendControl({ action: "scroll", delta: -240 })}
             className="px-3 py-2.5 rounded-xl text-[11px] text-[#a0a0b8] bg-[rgba(255,255,255,0.02)] border border-[rgba(255,255,255,0.04)]"
           >
             Scroll Down
           </button>
           <button
-            onClick={() => sendControl({ action: "right_click", x: 0.5, y: 0.5 })}
+            onClick={() => void sendControl({ action: "right_click", x: 0.5, y: 0.5 })}
             className="px-3 py-2.5 rounded-xl text-[11px] text-[#a0a0b8] bg-[rgba(255,255,255,0.02)] border border-[rgba(255,255,255,0.04)]"
           >
             Right Click

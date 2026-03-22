@@ -3155,6 +3155,7 @@ async def desktop_live_status(req: Request):
 async def desktop_live_offer(request: DesktopLiveOfferRequest, req: Request):
     trusted = _require_existing_trusted_desktop_session(req)
     device_id, _device_name = _get_device_info(req)
+    preferred_host = (req.headers.get("host") or "").split(":", 1)[0].strip()
     try:
         return await _require_desktop_live_stream().process_offer(
             trusted_session=trusted,
@@ -3162,6 +3163,7 @@ async def desktop_live_offer(request: DesktopLiveOfferRequest, req: Request):
             live_session_id=request.live_session_id,
             sdp=request.sdp,
             sdp_type=request.type,
+            preferred_host=preferred_host,
         )
     except PermissionError as exc:
         raise HTTPException(status_code=403, detail=str(exc))
@@ -3222,6 +3224,22 @@ async def desktop_watch_snapshot(
         remote_control_token=_get_remote_control_token(req),
     )
     return snapshot
+
+
+@app.post("/desktop/control/action", response_model=DesktopControlActionResponse)
+async def desktop_control_action(request: DesktopControlActionRequest, req: Request):
+    session = _require_existing_trusted_desktop_session(req)
+    try:
+        return desktop_companion_service.execute_control_action(
+            session["remote_control_token"],
+            request.model_dump(),
+        )
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except RuntimeError as exc:
+        raise HTTPException(status_code=503, detail=str(exc))
 
 
 @app.post("/desktop/agent/execute", response_model=DesktopAgentExecuteResponse)

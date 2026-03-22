@@ -108,6 +108,30 @@ class DesktopLiveStreamServiceTests(unittest.TestCase):
         self.assertEqual(first["session_id"], self.trusted_session["session_id"])
         self.assertTrue(first["live_supported"])
 
+    def test_create_or_resume_session_replaces_consumed_offer_session(self):
+        first = self.service.create_or_resume_session(
+            trusted_session=self.trusted_session,
+            device_id="pixel-9",
+            device_name="Pixel 9 Pro",
+        )
+        asyncio.run(
+            self.service.process_offer(
+                trusted_session=self.trusted_session,
+                device_id="pixel-9",
+                live_session_id=first["live_session_id"],
+                sdp="fake-offer-sdp",
+                sdp_type="offer",
+            )
+        )
+
+        second = self.service.create_or_resume_session(
+            trusted_session=self.trusted_session,
+            device_id="pixel-9",
+            device_name="Pixel 9 Pro",
+        )
+
+        self.assertNotEqual(first["live_session_id"], second["live_session_id"])
+
     def test_process_offer_marks_session_live_and_blocks_offer_replay(self):
         session = self.service.create_or_resume_session(
             trusted_session=self.trusted_session,
@@ -180,6 +204,23 @@ class DesktopLiveStreamServiceTests(unittest.TestCase):
                 live_session_id=session["live_session_id"],
                 reason="client_stop",
             )
+
+    def test_sanitize_answer_sdp_prefers_requested_lan_host(self):
+        raw_sdp = (
+            "v=0\r\n"
+            "m=video 55596 UDP/TLS/RTP/SAVPF 96 97\r\n"
+            "c=IN IP4 192.168.56.1\r\n"
+            "a=candidate:1 1 udp 2130706431 192.168.56.1 55596 typ host\r\n"
+            "a=candidate:2 1 udp 2130706431 192.168.1.13 55599 typ host\r\n"
+            "a=candidate:3 1 udp 1694498815 106.219.145.49 12403 typ srflx raddr 192.168.1.13 rport 55599\r\n"
+        )
+
+        sanitized = self.service._sanitize_answer_sdp(raw_sdp, preferred_host="192.168.1.13")
+
+        self.assertIn("c=IN IP4 192.168.1.13", sanitized)
+        self.assertIn("192.168.1.13 55599 typ host", sanitized)
+        self.assertIn("106.219.145.49 12403 typ srflx", sanitized)
+        self.assertNotIn("192.168.56.1 55596 typ host", sanitized)
 
 
 if __name__ == "__main__":

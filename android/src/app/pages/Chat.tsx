@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
-import { Send, Paperclip, Mic, Bot, User } from "lucide-react";
+import { Send, Paperclip, Mic, Bot, User, Share2, Sparkles } from "lucide-react";
+import { useSearchParams } from "react-router";
 import { StatusChip } from "../components/jarvis/StatusChip";
 import { formatRelativeTime, jarvisApi, normalizeError, type ChatSessionRecord } from "../lib/jarvis";
 import { recordMissionEvent } from "../lib/missionFeed";
@@ -11,13 +12,22 @@ interface Message {
   timestamp: string;
 }
 
+interface ShareContext {
+  reason: string;
+  text: string;
+}
+
+const SHARE_CONTEXT_STORAGE_KEY = "jarvis_share_context";
+
 export function Chat() {
+  const [searchParams, setSearchParams] = useSearchParams();
   const [messages, setMessages] = useState<Message[]>([]);
   const [input, setInput] = useState("");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [sessionId, setSessionId] = useState<string>("");
   const [sessions, setSessions] = useState<ChatSessionRecord[]>([]);
+  const [shareContext, setShareContext] = useState<ShareContext | null>(null);
   const bottomRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -45,6 +55,77 @@ export function Chat() {
       cancelled = true;
     };
   }, []);
+
+  useEffect(() => {
+    const shared = (searchParams.get("shared") || "").trim();
+    const assistantReason = (searchParams.get("assistantReason") || "").trim();
+    if (!shared) {
+      return;
+    }
+    const nextShareContext = {
+      reason: assistantReason || "share_target",
+      text: shared,
+    };
+    setInput(shared);
+    setShareContext(nextShareContext);
+    if (typeof window !== "undefined") {
+      window.sessionStorage.setItem(SHARE_CONTEXT_STORAGE_KEY, JSON.stringify(nextShareContext));
+    }
+    recordMissionEvent({
+      category: "chat",
+      status: "active",
+      title: "Shared content opened in chat",
+      description: `${shared.slice(0, 120)}${shared.length > 120 ? "..." : ""}`,
+      source: assistantReason || "share_target",
+    });
+    const nextParams = new URLSearchParams(searchParams);
+    nextParams.delete("shared");
+    nextParams.delete("assistantReason");
+    setSearchParams(nextParams, { replace: true });
+  }, [searchParams, setSearchParams]);
+
+  useEffect(() => {
+    if (shareContext || typeof window === "undefined") {
+      return;
+    }
+    const raw = window.sessionStorage.getItem(SHARE_CONTEXT_STORAGE_KEY);
+    if (!raw) {
+      return;
+    }
+    try {
+      const stored = JSON.parse(raw) as ShareContext;
+      if (stored?.text) {
+        setShareContext(stored);
+        if (!input.trim()) {
+          setInput(stored.text);
+        }
+      }
+    } catch {
+      window.sessionStorage.removeItem(SHARE_CONTEXT_STORAGE_KEY);
+    }
+  }, [input, shareContext]);
+
+  function shareContextLabel(reason: string) {
+    if (reason === "process_text") {
+      return "Selected text from another app";
+    }
+    return "Shared into Jarvis";
+  }
+
+  function shareContextPrompt(kind: "summary" | "reply" | "tasks") {
+    if (!shareContext) {
+      return;
+    }
+    if (kind === "summary") {
+      setInput(`Summarize this for me:\n\n${shareContext.text}`);
+      return;
+    }
+    if (kind === "reply") {
+      setInput(`Help me reply to this:\n\n${shareContext.text}`);
+      return;
+    }
+    setInput(`Extract the action items and follow-ups from this:\n\n${shareContext.text}`);
+  }
 
   async function handleSend() {
     if (!input.trim()) return;
@@ -152,11 +233,63 @@ export function Chat() {
         </div>
       )}
 
+      {shareContext && (
+        <div className="px-4 pt-3 shrink-0">
+          <div className="rounded-2xl border border-[rgba(0,212,255,0.14)] bg-[rgba(0,212,255,0.06)] px-3 py-3">
+            <div className="flex items-start gap-2">
+              <Share2 className="w-4 h-4 text-[#00d4ff] mt-0.5 shrink-0" />
+              <div className="min-w-0 flex-1">
+                <div className="text-[12px] text-[#dff8ff]" style={{ fontWeight: 600 }}>
+                  {shareContextLabel(shareContext.reason)}
+                </div>
+                <div className="text-[11px] text-[#8fc1ce] mt-1 leading-relaxed">
+                  {shareContext.text.length > 180 ? `${shareContext.text.slice(0, 180)}...` : shareContext.text}
+                </div>
+              </div>
+            </div>
+            <div className="grid grid-cols-3 gap-2 mt-3">
+              <button
+                onClick={() => shareContextPrompt("summary")}
+                className="px-3 py-2 rounded-xl bg-[rgba(255,255,255,0.05)] text-[#dff8ff] text-[11px] border border-[rgba(255,255,255,0.08)]"
+              >
+                <Sparkles className="w-3.5 h-3.5 inline mr-1" />
+                Summarize
+              </button>
+              <button
+                onClick={() => shareContextPrompt("reply")}
+                className="px-3 py-2 rounded-xl bg-[rgba(255,255,255,0.05)] text-[#dff8ff] text-[11px] border border-[rgba(255,255,255,0.08)]"
+              >
+                Reply
+              </button>
+              <button
+                onClick={() => shareContextPrompt("tasks")}
+                className="px-3 py-2 rounded-xl bg-[rgba(255,255,255,0.05)] text-[#dff8ff] text-[11px] border border-[rgba(255,255,255,0.08)]"
+              >
+                Tasks
+              </button>
+            </div>
+            <button
+              onClick={() => {
+                setShareContext(null);
+                if (typeof window !== "undefined") {
+                  window.sessionStorage.removeItem(SHARE_CONTEXT_STORAGE_KEY);
+                }
+              }}
+              className="mt-2 text-[10px] text-[#8fc1ce]"
+            >
+              Dismiss shared context
+            </button>
+          </div>
+        </div>
+      )}
+
       <div className="flex-1 overflow-y-auto px-4 py-4 space-y-4">
         {messages.length === 0 && (
           <div className="px-4 py-10 rounded-2xl bg-[#151520] border border-[rgba(255,255,255,0.04)] text-center">
             <div className="text-sm text-white">Connected to live chat backend</div>
-            <div className="text-[11px] text-[#6b6b80] mt-1">Send a message to start a real Jarvis session.</div>
+            <div className="text-[11px] text-[#6b6b80] mt-1">
+              {shareContext ? "Jarvis already has the shared content in the composer. Choose an intent or send your own instruction." : "Send a message to start a real Jarvis session."}
+            </div>
           </div>
         )}
 

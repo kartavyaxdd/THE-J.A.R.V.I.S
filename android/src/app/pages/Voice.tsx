@@ -1,70 +1,103 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { BellRing, Hand, Mic, MicOff, PhoneCall, PhoneIncoming, PhoneOff, Radio, RefreshCcw, Volume2 } from "lucide-react";
-import { motion } from "motion/react";
+import { useNavigate, useSearchParams } from "react-router";
+import {
+  BellRing,
+  Globe,
+  Hand,
+  MessageSquare,
+  Mic,
+  MicOff,
+  Monitor,
+  Radio,
+  RefreshCcw,
+  Shield,
+  Volume2,
+  Zap,
+} from "lucide-react";
 import { GlassPanel } from "../components/jarvis/GlassPanel";
 import {
-  getApiBaseUrl,
-  jarvisApi,
-  normalizeError,
-  type AndroidCallSessionResponse,
-  type SettingsResponse,
-} from "../lib/jarvis";
+  addAssistantListener,
+  confirmAssistantPendingAction,
+  dismissAssistant,
+  executeAssistantAction,
+  getAssistantState,
+  interruptAssistantVoice,
+  isAssistantNativeAvailable,
+  requestAssistantBatterySettings,
+  requestAssistantNotificationSettings,
+  requestDefaultAssistantSettings,
+  rejectAssistantPendingAction,
+  requestAssistantOverlayPermission,
+  requestAssistantPermissions,
+  setAssistantMuted,
+  startAssistant,
+  startAssistantVoiceSession,
+  stopAssistant,
+  stopAssistantVoiceSession,
+  type AssistantClientState,
+  type AssistantSnapshot,
+} from "../lib/assistantNative";
+import { getAssistantReadinessSteps, getAssistantRuntimeAlert, type AssistantReadinessAction } from "../lib/assistantReadiness";
+import { getApiBaseUrl, normalizeError } from "../lib/jarvis";
 import { recordMissionEvent } from "../lib/missionFeed";
-import { pushCompanionNotification } from "../lib/notifications";
-import {
-  createAndroidCallRuntime,
-  type AndroidCallClientState,
-  type AndroidCallSnapshot,
-} from "../lib/androidCall";
 
-const initialRuntime: AndroidCallSnapshot = {
+const INITIAL_SNAPSHOT: AssistantSnapshot = {
+  configured: false,
+  serviceActive: false,
   connected: false,
   state: "idle",
+  status: "idle",
+  sessionId: "",
+  wakeWord: "jarvis",
   partialTranscript: "",
   finalTranscript: "",
   responseText: "",
-  wakeWord: "jarvis",
-  sessionId: "",
-  direction: "",
-  status: "idle",
-  callerLabel: "Jarvis",
-  question: "",
+  lastError: "",
+  updatedAt: "",
   telemetry: {
     queueDepth: 0,
     muted: false,
     lastPlaybackStartedAt: "",
     lastPlaybackEndedAt: "",
     lastError: "",
+    audioRoute: "",
+  },
+  capabilities: {
+    configured: false,
+    serviceActive: false,
+    hasMicrophonePermission: false,
+    hasNotificationPermission: false,
+    canShowOverlay: false,
+    ignoresBatteryOptimizations: false,
+    supportsQuickTile: false,
+    supportsShareTarget: false,
+    supportsDefaultAssistEntry: false,
   },
 };
 
-function getDeviceId() {
-  if (typeof window === "undefined") {
-    return "jarvis-android";
-  }
-  return window.localStorage.getItem("jarvis.deviceId") || "jarvis-android";
-}
-
 export function Voice() {
-  const [runtimeState, setRuntimeState] = useState<AndroidCallSnapshot>(initialRuntime);
-  const [settings, setSettings] = useState<SettingsResponse | null>(null);
-  const [backendStatus, setBackendStatus] = useState("unknown");
-  const [incomingCall, setIncomingCall] = useState<AndroidCallSessionResponse | null>(null);
+  const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
+  const [snapshot, setSnapshot] = useState<AssistantSnapshot>(INITIAL_SNAPSHOT);
   const [error, setError] = useState("");
-  const runtimeRef = useRef<ReturnType<typeof createAndroidCallRuntime> | null>(null);
-  const notifiedCallRef = useRef("");
+  const [busy, setBusy] = useState(false);
+  const permissionsPromptedRef = useRef(false);
+  const autoTalkStartedRef = useRef(false);
 
   useEffect(() => {
+    if (!isAssistantNativeAvailable()) {
+      return;
+    }
+
     let disposed = false;
+    const subscriptions: Array<{ remove: () => Promise<void> }> = [];
 
     async function load() {
       try {
-        const [settingsResponse, voiceStatus] = await Promise.all([jarvisApi.settings(), jarvisApi.voiceStatus()]);
-        if (disposed) {
-          return;
+        const nextSnapshot = await getAssistantState();
+        if (!disposed) {
+          setSnapshot(nextSnapshot);
         }
-        setSettings(settingsResponse);
-        setBackendStatus(String(voiceStatus.state || "unknown"));
       } catch (loadError) {
         if (!disposed) {
           setError(normalizeError(loadError));
@@ -72,366 +105,506 @@ export function Voice() {
       }
     }
 
-    load();
-    return () => {
-      disposed = true;
-    };
-  }, []);
-
-  useEffect(() => {
-    const runtime = createAndroidCallRuntime(getApiBaseUrl(), {
-      onSnapshot(nextSnapshot) {
-        setRuntimeState(nextSnapshot);
-      },
-      onError(message) {
-        setError(message);
-        recordMissionEvent({
-          category: "voice",
-          status: "error",
-          title: "Android call runtime error",
-          description: message,
-          source: "voice",
-        });
-        void pushCompanionNotification({
-          title: "JARVIS Call Error",
-          body: message,
-          tag: "jarvis-call-error",
-        });
-      },
-    });
-
-    runtimeRef.current = runtime;
-    return () => {
-      runtime.disconnect();
-      runtimeRef.current = null;
-    };
-  }, []);
-
-  useEffect(() => {
-    let disposed = false;
-    const poll = window.setInterval(async () => {
-      if (disposed || runtimeState.connected) {
+    void load();
+    void addAssistantListener("assistant_state", (payload) => {
+      if (disposed) {
         return;
       }
-      try {
-        const sessions = await jarvisApi.listAndroidIncomingCalls(getDeviceId());
-        if (disposed) {
-          return;
-        }
-        const nextCall = sessions[0] || null;
-        setIncomingCall(nextCall);
-        if (nextCall && notifiedCallRef.current !== nextCall.session_id) {
-          notifiedCallRef.current = nextCall.session_id;
-          void pushCompanionNotification({
-            title: `${nextCall.caller_label || "Jarvis"} is calling`,
-            body: nextCall.question || "Tap to answer the incoming Jarvis call.",
-            tag: `jarvis-call-${nextCall.session_id}`,
-          });
-        }
-        if (!nextCall) {
-          notifiedCallRef.current = "";
-        }
-      } catch {
-        // keep polling lightweight and quiet
+      setSnapshot(payload as AssistantSnapshot);
+      if (payload?.lastError) {
+        setError(String(payload.lastError));
+      } else if (payload?.telemetry?.lastError) {
+        setError(String(payload.telemetry.lastError));
+      } else {
+        setError("");
       }
-    }, 4000);
+    }).then((subscription) => {
+      if (subscription) {
+        subscriptions.push(subscription);
+      }
+    });
 
     return () => {
       disposed = true;
-      window.clearInterval(poll);
-    };
-  }, [runtimeState.connected]);
-
-  useEffect(() => {
-    if (runtimeState.state === "speaking" && runtimeState.responseText) {
-      recordMissionEvent({
-        category: "voice",
-        status: "active",
-        title: "Jarvis is speaking in call mode",
-        description: runtimeState.responseText,
-        source: "voice",
+      subscriptions.forEach((subscription) => {
+        void subscription.remove();
       });
-    }
-  }, [runtimeState.responseText, runtimeState.state]);
+    };
+  }, []);
 
-  const stateLabels: Record<AndroidCallClientState, string> = useMemo(
+  const stateLabels: Record<AssistantClientState, string> = useMemo(
     () => ({
-      idle: "Call standby",
-      ringing: "Incoming Jarvis call...",
-      connecting: "Connecting to Jarvis...",
-      listening: "Listening for you...",
-      processing: "Thinking through the request...",
+      idle: "Assistant standby",
+      armed: "Ready from anywhere on your phone",
+      connecting: "Connecting to Jarvis voice",
+      wake: "Wake word detected",
+      listening: "Listening for you",
+      processing: "Thinking through the request",
+      thinking_fast: "Thinking fast",
       speaking: "Speaking back now",
-      interrupted: "Interrupted and returning to listen",
-      ended: "Call ended",
-      error: "Call unavailable",
+      acting: "Taking action",
+      interrupted: "Interrupted and listening again",
+      suspended: "Assistant suspended",
+      error: "Assistant needs attention",
+      ended: "Voice session ended",
     }),
     [],
   );
 
-  const stateColors: Record<AndroidCallClientState, string> = useMemo(
+  const shouldAutoStartVoice = searchParams.get("assistantAutostart") === "1";
+
+  const stateColors: Record<AssistantClientState, string> = useMemo(
     () => ({
       idle: "#6b6b80",
-      ringing: "#ffb800",
+      armed: "#00d4ff",
       connecting: "#00d4ff",
+      wake: "#00d4ff",
       listening: "#00d4ff",
       processing: "#8b5cf6",
+      thinking_fast: "#8b5cf6",
       speaking: "#00e676",
+      acting: "#ffb800",
       interrupted: "#ffb800",
-      ended: "#6b6b80",
+      suspended: "#6b6b80",
       error: "#ff3b5c",
+      ended: "#6b6b80",
     }),
     [],
   );
 
-  const state = runtimeState.state;
-  const rings = [1, 2, 3, 4];
+  const currentStateColor = stateColors[snapshot.state] || stateColors.idle;
+  const runtimeModeLabel = snapshot.connected ? snapshot.state : snapshot.serviceActive ? snapshot.state : "stopped";
+  const launchReadiness = snapshot.launchReadiness;
+  const assistantReadinessSteps = getAssistantReadinessSteps(snapshot);
+  const assistantRuntimeAlert = getAssistantRuntimeAlert(snapshot);
 
-  async function startCall() {
+  useEffect(() => {
+    if (!shouldAutoStartVoice || permissionsPromptedRef.current) {
+      return;
+    }
+    if (snapshot.capabilities.hasMicrophonePermission && snapshot.capabilities.hasNotificationPermission) {
+      return;
+    }
+    permissionsPromptedRef.current = true;
+    setError("Grant microphone and notification access so J.A.R.V.I.S can answer from anywhere on your phone.");
+    void requestPermissions();
+  }, [
+    shouldAutoStartVoice,
+    snapshot.capabilities.hasMicrophonePermission,
+    snapshot.capabilities.hasNotificationPermission,
+  ]);
+
+  useEffect(() => {
+    if (!shouldAutoStartVoice || autoTalkStartedRef.current) {
+      return;
+    }
+    if (
+      !snapshot.configured
+      || !snapshot.serviceActive
+      || snapshot.connected
+      || busy
+      || Boolean(snapshot.sessionId)
+      || ["connecting", "wake", "listening", "processing", "thinking_fast", "speaking", "acting", "interrupted"].includes(snapshot.state)
+    ) {
+      return;
+    }
+    if (!snapshot.capabilities.hasMicrophonePermission || !snapshot.capabilities.hasNotificationPermission) {
+      return;
+    }
+    autoTalkStartedRef.current = true;
+    void activateAssistant();
+  }, [
+    busy,
+    shouldAutoStartVoice,
+    snapshot.capabilities.hasMicrophonePermission,
+    snapshot.capabilities.hasNotificationPermission,
+    snapshot.configured,
+    snapshot.connected,
+    snapshot.serviceActive,
+  ]);
+
+  async function refreshState() {
     try {
+      setBusy(true);
       setError("");
-      setIncomingCall(null);
-      await runtimeRef.current?.startOutboundCall({ deviceName: "Jarvis Android" });
+      setSnapshot(await getAssistantState());
+    } catch (refreshError) {
+      setError(normalizeError(refreshError));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function activateAssistant() {
+    try {
+      setBusy(true);
+      setError("");
+      setSnapshot(await startAssistant());
+      setSnapshot(await startAssistantVoiceSession());
       recordMissionEvent({
         category: "voice",
         status: "active",
-        title: "Android call started",
-        description: "Outbound live Jarvis call is active on this device.",
-        source: "voice",
+        title: "Native assistant voice started",
+        description: "JARVIS voice was invoked from the Android runtime.",
+        source: "assistant-runtime",
       });
     } catch (startError) {
       setError(normalizeError(startError));
+    } finally {
+      setBusy(false);
     }
   }
 
-  async function answerCall() {
-    if (!incomingCall) {
-      return;
-    }
+  async function hangupVoice() {
     try {
+      setBusy(true);
       setError("");
-      await runtimeRef.current?.answerIncomingCall(incomingCall);
-      notifiedCallRef.current = "";
-      setIncomingCall(null);
-    } catch (answerError) {
-      setError(normalizeError(answerError));
+      setSnapshot(await stopAssistantVoiceSession());
+    } catch (stopError) {
+      setError(normalizeError(stopError));
+    } finally {
+      setBusy(false);
     }
   }
 
-  async function rejectCall() {
-    if (!incomingCall) {
-      return;
-    }
+  async function shutdownAssistant() {
     try {
-      await runtimeRef.current?.rejectIncomingCall(incomingCall.session_id);
-      notifiedCallRef.current = "";
-      setIncomingCall(null);
-    } catch (rejectError) {
-      setError(normalizeError(rejectError));
+      setBusy(true);
+      setError("");
+      setSnapshot(await stopAssistant());
+    } catch (stopError) {
+      setError(normalizeError(stopError));
+    } finally {
+      setBusy(false);
     }
   }
 
-  async function hangupCall() {
-    await runtimeRef.current?.hangup();
-    notifiedCallRef.current = "";
-    recordMissionEvent({
-      category: "voice",
-      status: "info",
-      title: "Android call ended",
-      description: "The live Jarvis call was closed on this device.",
-      source: "voice",
-    });
-  }
-
-  async function interruptCall() {
+  async function interruptVoice() {
     try {
-      await runtimeRef.current?.interrupt();
+      setSnapshot(await interruptAssistantVoice());
     } catch (interruptError) {
       setError(normalizeError(interruptError));
     }
   }
 
-  function toggleMute() {
-    runtimeRef.current?.setMuted(!runtimeState.telemetry.muted);
-  }
-
-  async function refreshStatus() {
+  async function toggleMute() {
     try {
-      setError("");
-      const [voiceStatus, incoming] = await Promise.all([
-        jarvisApi.voiceStatus(),
-        jarvisApi.listAndroidIncomingCalls(getDeviceId()),
-      ]);
-      setBackendStatus(String(voiceStatus.state || "unknown"));
-      setIncomingCall(incoming[0] || null);
-      if (!incoming[0]) {
-        notifiedCallRef.current = "";
-      }
-    } catch (refreshError) {
-      setError(normalizeError(refreshError));
+      setSnapshot(await setAssistantMuted(!snapshot.telemetry.muted));
+    } catch (muteError) {
+      setError(normalizeError(muteError));
     }
   }
 
-  const primaryButtonMode = incomingCall && !runtimeState.connected ? "incoming" : runtimeState.connected ? "hangup" : "start";
+  async function requestPermissions() {
+    try {
+      const nextSnapshot = await requestAssistantPermissions();
+      setSnapshot(nextSnapshot);
+      if (
+        shouldAutoStartVoice
+        && nextSnapshot.capabilities.hasMicrophonePermission
+        && nextSnapshot.capabilities.hasNotificationPermission
+        && !autoTalkStartedRef.current
+      ) {
+        autoTalkStartedRef.current = true;
+        await activateAssistant();
+      }
+    } catch (permissionError) {
+      setError(normalizeError(permissionError));
+    }
+  }
+
+  async function requestOverlay() {
+    try {
+      setSnapshot(await requestAssistantOverlayPermission(true));
+    } catch (overlayError) {
+      setError(normalizeError(overlayError));
+    }
+  }
+
+  async function openBatterySettings() {
+    try {
+      setSnapshot(await requestAssistantBatterySettings());
+    } catch (batteryError) {
+      setError(normalizeError(batteryError));
+    }
+  }
+
+  async function openNotificationSettings() {
+    try {
+      setSnapshot(await requestAssistantNotificationSettings());
+    } catch (notificationError) {
+      setError(normalizeError(notificationError));
+    }
+  }
+
+  async function openDefaultAssistantSettings() {
+    try {
+      setSnapshot(await requestDefaultAssistantSettings());
+    } catch (assistantSettingsError) {
+      setError(normalizeError(assistantSettingsError));
+    }
+  }
+
+  async function runReadinessAction(action: AssistantReadinessAction) {
+    switch (action) {
+      case "permissions":
+        await requestPermissions();
+        break;
+      case "notifications":
+        await openNotificationSettings();
+        break;
+      case "overlay":
+        await requestOverlay();
+        break;
+      case "battery":
+        await openBatterySettings();
+        break;
+      case "default_assistant":
+        await openDefaultAssistantSettings();
+        break;
+      case "refresh":
+      default:
+        await refreshState();
+        break;
+    }
+  }
+
+  async function openSurface(action: string, route: string) {
+    try {
+      await executeAssistantAction(action);
+      navigate(route);
+    } catch (actionError) {
+      setError(normalizeError(actionError));
+    }
+  }
+
+  async function approvePendingConfirmation() {
+    try {
+      setBusy(true);
+      setError("");
+      await confirmAssistantPendingAction();
+      setSnapshot(await getAssistantState());
+    } catch (confirmationError) {
+      setError(normalizeError(confirmationError));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function dismissPendingConfirmation() {
+    try {
+      setBusy(true);
+      setError("");
+      await rejectAssistantPendingAction();
+      setSnapshot(await getAssistantState());
+    } catch (confirmationError) {
+      setError(normalizeError(confirmationError));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function stageControlledAction(action: string) {
+    try {
+      setBusy(true);
+      setError("");
+      await executeAssistantAction(action);
+      setSnapshot(await getAssistantState());
+    } catch (actionError) {
+      setError(normalizeError(actionError));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  if (!isAssistantNativeAvailable()) {
+    return (
+      <div className="px-4 pt-12 pb-4">
+        <GlassPanel className="p-4">
+          <div className="text-white text-sm">Native assistant runtime is only available in the Android build.</div>
+          <div className="text-[11px] text-[#6b6b80] mt-2">
+            Open this page inside the installed app to use the launch-ready assistant runtime.
+          </div>
+        </GlassPanel>
+      </div>
+    );
+  }
+
+  const primaryMode = snapshot.connected || ["connecting", "listening", "processing", "speaking", "acting", "interrupted"].includes(snapshot.state)
+    ? "hangup"
+    : "start";
+
+  const readinessItems = [
+    {
+      label: "Backend",
+      value: snapshot.configured ? getApiBaseUrl() || "configured" : "missing",
+      ok: snapshot.configured,
+    },
+    {
+      label: "Microphone",
+      value: snapshot.capabilities.hasMicrophonePermission ? "granted" : "missing",
+      ok: snapshot.capabilities.hasMicrophonePermission,
+    },
+    {
+      label: "Notifications",
+      value: snapshot.capabilities.hasNotificationPermission ? "granted" : "missing",
+      ok: snapshot.capabilities.hasNotificationPermission,
+    },
+    {
+      label: "Overlay",
+      value: snapshot.overlayVisible ? "visible" : snapshot.capabilities.canShowOverlay ? "ready" : "blocked",
+      ok: snapshot.capabilities.canShowOverlay,
+    },
+    {
+      label: "Battery",
+      value: snapshot.capabilities.ignoresBatteryOptimizations ? "optimized" : "needs attention",
+      ok: snapshot.capabilities.ignoresBatteryOptimizations,
+    },
+    {
+      label: "Network",
+      value: snapshot.telemetry.networkAvailable === false ? "offline" : "online",
+      ok: snapshot.telemetry.networkAvailable !== false,
+    },
+    {
+      label: "Route",
+      value: snapshot.telemetry.audioRoute || "default",
+      ok: true,
+    },
+  ];
 
   return (
-    <div className="h-full flex flex-col relative overflow-hidden px-4 pt-12 pb-24">
+    <div className="h-full flex flex-col relative overflow-x-hidden overflow-y-auto px-4 pt-12 pb-24">
       <div
         className="absolute inset-0 opacity-20"
         style={{
-          background: `radial-gradient(circle at 50% 30%, ${stateColors[state]}20 0%, transparent 62%)`,
+          background: `radial-gradient(circle at 50% 28%, ${currentStateColor}20 0%, transparent 62%)`,
           transition: "background 0.8s ease",
         }}
       />
 
       <div className="relative flex items-center justify-between mb-6">
         <div>
-          <p className="text-[10px] text-[#4a4a5e] uppercase tracking-[0.3em]">Android Call</p>
-          <h2 className="text-white text-lg" style={{ fontWeight: 600 }}>Jarvis Call Platform</h2>
+          <p className="text-[10px] text-[#4a4a5e] uppercase tracking-[0.3em]">Android Assistant</p>
+          <h2 className="text-white text-lg" style={{ fontWeight: 600 }}>Native J.A.R.V.I.S Runtime</h2>
         </div>
         <div className="px-2.5 py-1 rounded-full border border-[rgba(255,255,255,0.06)] bg-[rgba(255,255,255,0.03)] text-[10px] text-[#a0a0b8]">
-          Backend {backendStatus}
+          {snapshot.serviceActive ? launchReadiness?.summary || "Always available" : "Inactive"}
         </div>
       </div>
 
       <div className="relative flex items-center justify-center mt-2">
-        {rings.map((ring) => (
-          <motion.div
-            key={ring}
-            className="absolute rounded-full border"
-            style={{ borderColor: `${stateColors[state]}18` }}
-            animate={
-              state !== "idle" && state !== "ended"
-                ? {
-                    width: [80 + ring * 38, 88 + ring * 44, 80 + ring * 38],
-                    height: [80 + ring * 38, 88 + ring * 44, 80 + ring * 38],
-                    opacity: [0.18, 0.38, 0.18],
-                  }
-                : { width: 80 + ring * 38, height: 80 + ring * 38, opacity: 0.08 }
-            }
-            transition={{ duration: 2.2 + ring * 0.35, repeat: Infinity, ease: "easeInOut", delay: ring * 0.12 }}
-          />
-        ))}
-
-        <motion.button
-          onClick={primaryButtonMode === "incoming" ? answerCall : primaryButtonMode === "hangup" ? hangupCall : startCall}
+        <button
+          onClick={primaryMode === "hangup" ? hangupVoice : activateAssistant}
           className="relative z-10 w-28 h-28 rounded-full flex items-center justify-center"
           style={{
-            background: `radial-gradient(circle, ${stateColors[state]}28 0%, ${stateColors[state]}08 70%)`,
+            background: `radial-gradient(circle, ${currentStateColor}28 0%, ${currentStateColor}08 70%)`,
             boxShadow:
-              runtimeState.connected || incomingCall ? `0 0 60px ${stateColors[state]}30` : "none",
-            border: `1px solid ${stateColors[state]}44`,
+              snapshot.connected || snapshot.serviceActive ? `0 0 60px ${currentStateColor}30` : "none",
+            border: `1px solid ${currentStateColor}44`,
           }}
-          animate={
-            state === "ringing" || state === "listening"
-              ? { scale: [1, 1.05, 1] }
-              : state === "processing"
-                ? { scale: [1, 0.98, 1] }
-                : { scale: 1 }
-          }
-          transition={{ duration: 1.6, repeat: Infinity, ease: "easeInOut" }}
-          whileTap={{ scale: 0.96 }}
         >
-          {primaryButtonMode === "incoming" ? (
-            <PhoneIncoming className="w-8 h-8 text-[#ffb800]" />
-          ) : !runtimeState.connected ? (
-            <PhoneCall className="w-8 h-8 text-[#00d4ff]" />
-          ) : state === "speaking" ? (
-            <Volume2 className="w-8 h-8 text-[#00e676]" />
-          ) : state === "processing" ? (
-            <motion.div animate={{ rotate: 360 }} transition={{ duration: 2, repeat: Infinity, ease: "linear" }}>
-              <div className="w-8 h-8 rounded-full border-2 border-[#8b5cf6] border-t-transparent" />
-            </motion.div>
+          {primaryMode === "hangup" ? (
+            <Volume2 className="w-8 h-8 text-[#ff808f]" />
           ) : (
-            <PhoneOff className="w-8 h-8 text-[#ff808f]" />
+            <Mic className="w-8 h-8 text-[#00d4ff]" />
           )}
-        </motion.button>
+        </button>
       </div>
 
-      <motion.p
-        className="mt-8 text-sm text-center"
-        style={{ color: stateColors[state] }}
-        animate={{ opacity: [0.72, 1, 0.72] }}
-        transition={{ duration: 2, repeat: Infinity }}
-      >
-        {incomingCall && !runtimeState.connected ? `${incomingCall.caller_label || "Jarvis"} is calling` : stateLabels[state]}
-      </motion.p>
-      <p className="text-[10px] text-[#3a3a4e] mt-1 text-center">
-        Wake word "{runtimeState.wakeWord || String(settings?.settings?.wake_word || "jarvis")}"
+      <p className="mt-8 text-sm text-center" style={{ color: currentStateColor }}>
+        {stateLabels[snapshot.state]}
       </p>
+      <p className="text-[10px] text-[#3a3a4e] mt-1 text-center">
+          Wake word "{snapshot.wakeWord || "jarvis"}"
+        </p>
 
-      {(incomingCall || runtimeState.sessionId) && (
+        {assistantRuntimeAlert && (
+          <GlassPanel className="p-4 mt-4">
+            <div
+              className={`text-[11px] ${
+                assistantRuntimeAlert.tone === "error"
+                  ? "text-[#ffb3c1]"
+                  : assistantRuntimeAlert.tone === "warning"
+                    ? "text-[#ffcf70]"
+                    : "text-[#8de7ff]"
+              }`}
+              style={{ fontWeight: 600 }}
+            >
+              {assistantRuntimeAlert.title}
+            </div>
+            <div className="text-[11px] text-[#a0a0b8] mt-1 leading-relaxed">
+              {assistantRuntimeAlert.description}
+            </div>
+          </GlassPanel>
+        )}
+
+        {shouldAutoStartVoice && (!snapshot.capabilities.hasMicrophonePermission || !snapshot.capabilities.hasNotificationPermission) && (
+          <GlassPanel className="p-4 mt-4">
+            <div className="flex items-center gap-2 text-[#ffb800]">
+              <Shield className="w-4 h-4" />
+              <span className="text-xs">
+                J.A.R.V.I.S needs microphone and notification access before talk-from-anywhere can go live on this phone.
+              </span>
+            </div>
+          </GlassPanel>
+        )}
+
         <GlassPanel className="p-4 mt-4">
           <div className="flex items-center justify-between gap-3">
-            <div>
-              <div className="text-[10px] uppercase tracking-[0.2em] text-[#4a4a5e] mb-1">Live session</div>
-              <p className="text-white text-sm">{incomingCall?.caller_label || runtimeState.callerLabel || "Jarvis"}</p>
-              <p className="text-[11px] text-[#8c8ca4] mt-1">
-                {(incomingCall?.question || runtimeState.question || "Hands-free Jarvis call").trim()}
-              </p>
+          <div>
+            <div className="text-[10px] uppercase tracking-[0.2em] text-[#4a4a5e] mb-1">Assistant session</div>
+            <p className="text-white text-sm">{snapshot.sessionId || "No active voice session"}</p>
+            <p className="text-[11px] text-[#8c8ca4] mt-1">
+              {snapshot.connected ? "Native runtime owns mic, websocket, and playback." : "Service is ready to summon JARVIS from anywhere on your phone."}
+            </p>
+          </div>
+          <div className="text-right text-[10px] text-[#8c8ca4]">
+            <div>{snapshot.status || "idle"}</div>
+            <div>{snapshot.updatedAt || "--"}</div>
+          </div>
+        </div>
+      </GlassPanel>
+
+      <div className="grid grid-cols-2 gap-3 mt-4">
+        <GlassPanel className="p-4">
+          <div className="text-[10px] text-[#6b6b80] mb-2" style={{ fontWeight: 500 }}>Runtime</div>
+          <div className="space-y-2 text-[11px] text-[#a0a0b8]">
+            <div className="flex justify-between">
+              <span>Mode</span>
+              <span className="text-[#e2e2ea]">{runtimeModeLabel}</span>
             </div>
-            <div className="text-right text-[10px] text-[#8c8ca4]">
-              <div>{runtimeState.direction || incomingCall?.direction || "inbound"}</div>
-              <div>{runtimeState.sessionId || incomingCall?.session_id || "--"}</div>
+            <div className="flex justify-between">
+              <span>Connected</span>
+              <span className="text-[#e2e2ea]">{snapshot.connected ? "yes" : "no"}</span>
+            </div>
+            <div className="flex justify-between">
+              <span>Queue</span>
+              <span className="text-[#e2e2ea]">{snapshot.telemetry.queueDepth}</span>
             </div>
           </div>
-          {incomingCall && !runtimeState.connected && (
-            <div className="grid grid-cols-2 gap-3 mt-4">
-              <button
-                onClick={answerCall}
-                className="flex items-center justify-center gap-2 px-3 py-3 rounded-2xl bg-[rgba(0,212,255,0.14)] border border-[rgba(0,212,255,0.24)] text-[#00d4ff]"
-              >
-                <PhoneIncoming className="w-4 h-4" />
-                <span className="text-[11px]">Answer</span>
-              </button>
-              <button
-                onClick={rejectCall}
-                className="flex items-center justify-center gap-2 px-3 py-3 rounded-2xl bg-[rgba(255,59,92,0.14)] border border-[rgba(255,59,92,0.24)] text-[#ff808f]"
-              >
-                <PhoneOff className="w-4 h-4" />
-                <span className="text-[11px]">Reject</span>
-              </button>
-            </div>
-          )}
         </GlassPanel>
-      )}
-
-      <div className="grid grid-cols-2 gap-3 mt-6">
         <GlassPanel className="p-4">
           <div className="text-[10px] text-[#6b6b80] mb-2" style={{ fontWeight: 500 }}>Playback</div>
           <div className="space-y-2 text-[11px] text-[#a0a0b8]">
             <div className="flex justify-between">
-              <span>Queue</span>
-              <span className="text-[#e2e2ea]">{runtimeState.telemetry.queueDepth}</span>
-            </div>
-            <div className="flex justify-between">
               <span>Muted</span>
-              <span className="text-[#e2e2ea]">{runtimeState.telemetry.muted ? "Yes" : "No"}</span>
+              <span className="text-[#e2e2ea]">{snapshot.telemetry.muted ? "yes" : "no"}</span>
             </div>
             <div className="flex justify-between">
-              <span>Playback</span>
-              <span className="text-[#e2e2ea]">{runtimeState.telemetry.lastPlaybackStartedAt ? "active" : "--"}</span>
+              <span>Audio route</span>
+              <span className="text-[#e2e2ea]">{snapshot.telemetry.audioRoute || "--"}</span>
             </div>
-          </div>
-        </GlassPanel>
-        <GlassPanel className="p-4">
-          <div className="text-[10px] text-[#6b6b80] mb-2" style={{ fontWeight: 500 }}>Call State</div>
-          <div className="space-y-2 text-[11px] text-[#a0a0b8]">
-            <div className="flex justify-between">
-              <span>Connected</span>
-              <span className="text-[#e2e2ea]">{runtimeState.connected ? "Yes" : "No"}</span>
+              <div className="flex justify-between">
+                <span>Wake mode</span>
+                <span className="text-[#e2e2ea]">{snapshot.capabilities.supportsDefaultAssistEntry ? "assistant-first" : "manual"}</span>
+              </div>
+              <div className="flex justify-between">
+                <span>Overlay</span>
+                <span className="text-[#e2e2ea]">{snapshot.overlayVisible ? "visible" : "hidden"}</span>
+              </div>
             </div>
-            <div className="flex justify-between">
-              <span>Status</span>
-              <span className="text-[#e2e2ea]">{runtimeState.status}</span>
-            </div>
-            <div className="flex justify-between">
-              <span>Direction</span>
-              <span className="text-[#e2e2ea]">{runtimeState.direction || (incomingCall ? "inbound" : "--")}</span>
-            </div>
-          </div>
-        </GlassPanel>
-      </div>
+          </GlassPanel>
+        </div>
 
       <GlassPanel className="p-4 mt-4">
         <div className="flex items-center gap-2 mb-3">
@@ -441,59 +614,234 @@ export function Voice() {
         <div className="space-y-3 text-[12px]">
           <div>
             <div className="text-[10px] uppercase tracking-[0.2em] text-[#4a4a5e] mb-1">Partial</div>
-            <p className="text-[#8c8ca4] min-h-[20px]">{runtimeState.partialTranscript || "Waiting for speech..."}</p>
+            <p className="text-[#8c8ca4] min-h-[20px]">{snapshot.partialTranscript || "Waiting for speech..."}</p>
           </div>
           <div>
             <div className="text-[10px] uppercase tracking-[0.2em] text-[#4a4a5e] mb-1">Final transcript</div>
-            <p className="text-[#d0d0dd] min-h-[20px]">{runtimeState.finalTranscript || "No finalized utterance yet."}</p>
+            <p className="text-[#d0d0dd] min-h-[20px]">{snapshot.finalTranscript || "No finalized utterance yet."}</p>
           </div>
           <div>
             <div className="text-[10px] uppercase tracking-[0.2em] text-[#4a4a5e] mb-1">Jarvis reply</div>
-            <p className="text-[#8de7ff] min-h-[20px]">{runtimeState.responseText || "No spoken response yet."}</p>
+            <p className="text-[#8de7ff] min-h-[20px]">{snapshot.responseText || "No spoken response yet."}</p>
           </div>
-          {(error || runtimeState.telemetry.lastError) && (
+          {(error || snapshot.lastError || snapshot.telemetry.lastError) && (
             <div className="flex gap-2 pt-2 border-t border-[rgba(255,255,255,0.04)]">
               <BellRing className="w-3.5 h-3.5 text-[#ff3b5c] shrink-0 mt-0.5" />
-              <p className="text-[11px] text-[#ffb3c1] leading-relaxed">{error || runtimeState.telemetry.lastError}</p>
+              <p className="text-[11px] text-[#ffb3c1] leading-relaxed">
+                {error || snapshot.lastError || snapshot.telemetry.lastError}
+              </p>
             </div>
           )}
         </div>
       </GlassPanel>
 
+      {snapshot.pendingConfirmation && (
+        <GlassPanel className="p-4 mt-4">
+          <div className="flex items-center gap-2 mb-3">
+            <Shield className="w-3.5 h-3.5 text-[#ffb800]" />
+            <span className="text-xs text-white" style={{ fontWeight: 500 }}>Confirmation Required</span>
+          </div>
+          <div className="text-[12px] text-[#fff1c4]" style={{ fontWeight: 600 }}>{snapshot.pendingConfirmation.title}</div>
+          <div className="text-[11px] text-[#d7c798] mt-1 leading-relaxed">{snapshot.pendingConfirmation.description}</div>
+          <div className="grid grid-cols-2 gap-2 mt-3">
+            <button
+              onClick={approvePendingConfirmation}
+              disabled={busy}
+              className="px-3 py-2 rounded-xl bg-[rgba(255,184,0,0.14)] text-[#ffcf70] text-[11px] border border-[rgba(255,184,0,0.24)] disabled:opacity-40"
+            >
+              Confirm
+            </button>
+            <button
+              onClick={dismissPendingConfirmation}
+              disabled={busy}
+              className="px-3 py-2 rounded-xl bg-[rgba(255,255,255,0.04)] text-[#a0a0b8] text-[11px] border border-[rgba(255,255,255,0.06)] disabled:opacity-40"
+            >
+              Dismiss
+            </button>
+          </div>
+        </GlassPanel>
+      )}
+
+      <GlassPanel className="p-4 mt-4">
+        <div className="flex items-center gap-2 mb-3">
+          <Shield className="w-3.5 h-3.5 text-[#00e676]" />
+          <span className="text-xs text-white" style={{ fontWeight: 500 }}>Launch Readiness</span>
+        </div>
+        <div className="space-y-2.5">
+          <div className="flex items-center justify-between pb-2 border-b border-[rgba(255,255,255,0.04)]">
+            <span className="text-[11px] text-[#6b6b80]">Summary</span>
+            <span className="text-[11px] text-[#e2e2ea]">{launchReadiness?.summary || "Assistant standby"}</span>
+          </div>
+          <div className="flex items-center justify-between">
+            <span className="text-[11px] text-[#6b6b80]">Entry surface</span>
+            <span className="text-[11px] text-[#e2e2ea]">{launchReadiness?.entrySurfaceLabel || "Setup required"}</span>
+          </div>
+          {readinessItems.map((item) => (
+            <div key={item.label} className="flex items-center justify-between">
+              <span className="text-[11px] text-[#6b6b80]">{item.label}</span>
+              <span className={`text-[11px] ${item.ok ? "text-[#e2e2ea]" : "text-[#ffb800]"}`}>{item.value}</span>
+            </div>
+          ))}
+        </div>
+        <div className="grid grid-cols-3 gap-2 mt-4">
+          <button
+            onClick={requestPermissions}
+            className="px-3 py-2 rounded-xl bg-[rgba(0,212,255,0.1)] text-[#00d4ff] text-[11px] border border-[rgba(0,212,255,0.2)]"
+          >
+            Permissions
+          </button>
+          <button
+            onClick={openNotificationSettings}
+            className="px-3 py-2 rounded-xl bg-[rgba(255,255,255,0.04)] text-[#a0a0b8] text-[11px] border border-[rgba(255,255,255,0.06)]"
+          >
+            Notifications
+          </button>
+        </div>
+        <div className="grid grid-cols-3 gap-2 mt-2">
+          <button
+            onClick={requestOverlay}
+            className="px-3 py-2 rounded-xl bg-[rgba(255,255,255,0.04)] text-[#a0a0b8] text-[11px] border border-[rgba(255,255,255,0.06)]"
+          >
+            Overlay
+          </button>
+          <button
+            onClick={openBatterySettings}
+            className="px-3 py-2 rounded-xl bg-[rgba(255,255,255,0.04)] text-[#a0a0b8] text-[11px] border border-[rgba(255,255,255,0.06)]"
+          >
+            Battery
+          </button>
+          <button
+            onClick={openDefaultAssistantSettings}
+            className="px-3 py-2 rounded-xl bg-[rgba(255,255,255,0.04)] text-[#a0a0b8] text-[11px] border border-[rgba(255,255,255,0.06)]"
+          >
+            Default Apps
+          </button>
+        </div>
+        <div className="grid grid-cols-2 gap-2 mt-2">
+          <button
+            onClick={() => void executeAssistantAction("show_overlay")}
+            disabled={!snapshot.capabilities.canShowOverlay}
+            className="px-3 py-2 rounded-xl bg-[rgba(255,255,255,0.04)] text-[#a0a0b8] text-[11px] border border-[rgba(255,255,255,0.06)] disabled:opacity-40"
+          >
+            Summon Overlay
+          </button>
+          <button
+            onClick={() =>
+              void dismissAssistant()
+                .then(setSnapshot)
+                .catch((dismissError) => setError(normalizeError(dismissError)))
+            }
+            disabled={!snapshot.overlayVisible}
+            className="px-3 py-2 rounded-xl bg-[rgba(255,255,255,0.04)] text-[#a0a0b8] text-[11px] border border-[rgba(255,255,255,0.06)] disabled:opacity-40"
+          >
+            Dismiss Overlay
+          </button>
+        </div>
+        {assistantReadinessSteps.length > 0 && (
+          <div className="mt-4 pt-4 border-t border-[rgba(255,255,255,0.04)] space-y-2.5">
+            {assistantReadinessSteps.map((blocker, index) => (
+              <div key={blocker.key} className="rounded-2xl border border-[rgba(255,184,0,0.16)] bg-[rgba(255,184,0,0.06)] px-3 py-3">
+                <div className="text-[11px] text-[#ffcf70]" style={{ fontWeight: 600 }}>{index + 1}. {blocker.title}</div>
+                <div className="text-[11px] text-[#d8c89b] mt-1 leading-relaxed">{blocker.description}</div>
+                <button
+                  onClick={() => void runReadinessAction(blocker.action)}
+                  className="mt-2 px-3 py-2 rounded-xl bg-[rgba(255,255,255,0.06)] text-[#fff1c4] text-[11px] border border-[rgba(255,255,255,0.08)]"
+                >
+                  {blocker.cta}
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
+      </GlassPanel>
+
+      <GlassPanel className="p-4 mt-4">
+        <div className="flex items-center gap-2 mb-3">
+          <Zap className="w-3.5 h-3.5 text-[#ffb800]" />
+          <span className="text-xs text-white" style={{ fontWeight: 500 }}>Fast Surfaces</span>
+        </div>
+        <div className="grid grid-cols-3 gap-2">
+          <button
+            onClick={() => void openSurface("open_chat", "/chat")}
+            className="px-3 py-2.5 rounded-xl text-[11px] text-[#a0a0b8] bg-[rgba(255,255,255,0.02)] border border-[rgba(255,255,255,0.04)]"
+          >
+            <MessageSquare className="w-3.5 h-3.5 inline mr-1" /> Type
+          </button>
+          <button
+            onClick={() => void openSurface("open_browser", "/browser")}
+            className="px-3 py-2.5 rounded-xl text-[11px] text-[#a0a0b8] bg-[rgba(255,255,255,0.02)] border border-[rgba(255,255,255,0.04)]"
+          >
+            <Globe className="w-3.5 h-3.5 inline mr-1" /> Browser
+          </button>
+          <button
+            onClick={() => void openSurface("open_desktop", "/desktop")}
+            className="px-3 py-2.5 rounded-xl text-[11px] text-[#a0a0b8] bg-[rgba(255,255,255,0.02)] border border-[rgba(255,255,255,0.04)]"
+          >
+            <Monitor className="w-3.5 h-3.5 inline mr-1" /> Desktop
+          </button>
+        </div>
+      </GlassPanel>
+
+      <GlassPanel className="p-4 mt-4">
+        <div className="flex items-center gap-2 mb-3">
+          <Shield className="w-3.5 h-3.5 text-[#ffb800]" />
+          <span className="text-xs text-white" style={{ fontWeight: 500 }}>Trust Broker</span>
+        </div>
+        <p className="text-[11px] text-[#8c8ca4] leading-relaxed">
+          High-trust actions must stop for explicit confirmation before Jarvis can continue.
+        </p>
+        <div className="grid grid-cols-2 gap-2 mt-3">
+          <button
+            onClick={() => void stageControlledAction("desktop_unlock")}
+            className="px-3 py-2 rounded-xl bg-[rgba(255,184,0,0.1)] text-[#ffcf70] text-[11px] border border-[rgba(255,184,0,0.22)]"
+          >
+            Desktop Unlock
+          </button>
+          <button
+            onClick={() => void stageControlledAction("send_message")}
+            className="px-3 py-2 rounded-xl bg-[rgba(255,184,0,0.1)] text-[#ffcf70] text-[11px] border border-[rgba(255,184,0,0.22)]"
+          >
+            Send Message
+          </button>
+        </div>
+      </GlassPanel>
+
       <div className="absolute bottom-24 left-4 right-4 grid grid-cols-4 gap-3">
         <button
-          onClick={refreshStatus}
-          className="flex items-center justify-center gap-2 px-3 py-3 rounded-2xl bg-[rgba(255,255,255,0.04)] border border-[rgba(255,255,255,0.06)] text-[#6b6b80]"
+          onClick={refreshState}
+          disabled={busy}
+          className="flex items-center justify-center gap-2 px-3 py-3 rounded-2xl bg-[rgba(255,255,255,0.04)] border border-[rgba(255,255,255,0.06)] text-[#6b6b80] disabled:opacity-40"
         >
           <RefreshCcw className="w-4 h-4" />
           <span className="text-[11px]">Refresh</span>
         </button>
         <button
           onClick={toggleMute}
-          disabled={!runtimeState.connected}
+          disabled={!snapshot.serviceActive}
           className="flex items-center justify-center gap-2 px-3 py-3 rounded-2xl bg-[rgba(255,255,255,0.04)] border border-[rgba(255,255,255,0.06)] text-[#a0a0b8] disabled:opacity-40"
         >
-          {runtimeState.telemetry.muted ? <MicOff className="w-4 h-4" /> : <Mic className="w-4 h-4" />}
-          <span className="text-[11px]">{runtimeState.telemetry.muted ? "Unmute" : "Mute"}</span>
+          {snapshot.telemetry.muted ? <MicOff className="w-4 h-4" /> : <Mic className="w-4 h-4" />}
+          <span className="text-[11px]">{snapshot.telemetry.muted ? "Unmute" : "Mute"}</span>
         </button>
         <button
-          onClick={interruptCall}
-          disabled={!runtimeState.connected}
+          onClick={interruptVoice}
+          disabled={!snapshot.connected}
           className="flex items-center justify-center gap-2 px-3 py-3 rounded-2xl bg-[rgba(255,184,0,0.1)] border border-[rgba(255,184,0,0.18)] text-[#ffb800] disabled:opacity-40"
         >
           <Hand className="w-4 h-4" />
           <span className="text-[11px]">Interrupt</span>
         </button>
         <button
-          onClick={runtimeState.connected ? hangupCall : startCall}
-          className={`flex items-center justify-center gap-2 px-3 py-3 rounded-2xl border text-[11px] ${
-            runtimeState.connected
+          onClick={snapshot.connected ? shutdownAssistant : activateAssistant}
+          disabled={busy}
+          className={`flex items-center justify-center gap-2 px-3 py-3 rounded-2xl border text-[11px] disabled:opacity-40 ${
+            snapshot.connected || snapshot.serviceActive
               ? "bg-[rgba(255,59,92,0.15)] border-[rgba(255,59,92,0.3)] text-[#ff808f]"
               : "bg-[rgba(0,212,255,0.1)] border-[rgba(0,212,255,0.2)] text-[#00d4ff]"
           }`}
         >
-          {runtimeState.connected ? <PhoneOff className="w-4 h-4" /> : <PhoneCall className="w-4 h-4" />}
-          <span>{runtimeState.connected ? "Hang up" : "Call"}</span>
+          {snapshot.connected || snapshot.serviceActive ? <Volume2 className="w-4 h-4" /> : <Mic className="w-4 h-4" />}
+          <span>{snapshot.connected || snapshot.serviceActive ? "Stop" : "Talk"}</span>
         </button>
       </div>
     </div>

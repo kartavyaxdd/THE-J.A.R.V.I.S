@@ -19,6 +19,7 @@ logger = logging.getLogger("J.A.R.V.I.S")
 
 try:
     from aiortc import RTCPeerConnection, RTCSessionDescription, VideoStreamTrack
+    from aiortc.rtcrtpsender import RTCRtpSender
     from av import VideoFrame
     import mss
 
@@ -27,6 +28,7 @@ except Exception:
     RTCPeerConnection = None  # type: ignore[assignment]
     RTCSessionDescription = None  # type: ignore[assignment]
     VideoStreamTrack = object  # type: ignore[assignment]
+    RTCRtpSender = None  # type: ignore[assignment]
     VideoFrame = None  # type: ignore[assignment]
     mss = None  # type: ignore[assignment]
     DESKTOP_LIVE_AVAILABLE = False
@@ -120,18 +122,21 @@ class DesktopLiveStreamService:
                 if existing.get("remote_control_token") != remote_token:
                     self._terminate_locked(existing, reason="token_replaced")
                 else:
-                    existing["device_name"] = device_name or existing.get("device_name") or "Unknown device"
-                    existing["trusted_until"] = trusted_session.get("trusted_until")
-                    existing["updated_at"] = self._now()
-                    self._audit(
-                        "live_session_resumed",
-                        existing["live_session_id"],
-                        {
-                            "device_id": device_id,
-                            "token_hash_prefix": self._token_hash(remote_token),
-                        },
-                    )
-                    return self._session_response(existing, trusted_session=trusted_session)
+                    if existing.get("offer_consumed"):
+                        self._terminate_locked(existing, reason="session_replaced")
+                    else:
+                        existing["device_name"] = device_name or existing.get("device_name") or "Unknown device"
+                        existing["trusted_until"] = trusted_session.get("trusted_until")
+                        existing["updated_at"] = self._now()
+                        self._audit(
+                            "live_session_resumed",
+                            existing["live_session_id"],
+                            {
+                                "device_id": device_id,
+                                "token_hash_prefix": self._token_hash(remote_token),
+                            },
+                        )
+                        return self._session_response(existing, trusted_session=trusted_session)
 
             live_session_id = f"dlive_{uuid.uuid4().hex[:16]}"
             session = {
@@ -174,6 +179,7 @@ class DesktopLiveStreamService:
         live_session_id: str,
         sdp: str,
         sdp_type: str,
+        preferred_host: Optional[str] = None,
     ) -> Dict[str, Any]:
         if not self._available:
             raise RuntimeError("Desktop live streaming dependencies are unavailable")
@@ -197,6 +203,7 @@ class DesktopLiveStreamService:
         session["track"] = track
         self._attach_peer_observers(session, peer)
         peer.addTrack(track)
+        self._prefer_mobile_safe_codecs(peer)
 
         await peer.setRemoteDescription(RTCSessionDescription(sdp=sdp, type=sdp_type))
         answer = await peer.createAnswer()
@@ -204,6 +211,8 @@ class DesktopLiveStreamService:
         await self._wait_for_ice(peer)
 
         local = peer.localDescription
+        answer_sdp = str(getattr(local, "sdp", ""))
+        answer_sdp = self._sanitize_answer_sdp(answer_sdp, preferred_host=preferred_host)
         self._audit(
             "live_offer_accepted",
             session["live_session_id"],
@@ -223,7 +232,7 @@ class DesktopLiveStreamService:
         return {
             "live_session_id": session["live_session_id"],
             "session_id": session["session_id"],
-            "sdp": str(getattr(local, "sdp", "")),
+            "sdp": answer_sdp,
             "type": str(getattr(local, "type", "answer")),
             "state": session["state"],
             "connection_state": session["connection_state"],
@@ -321,6 +330,42 @@ class DesktopLiveStreamService:
     def _default_track_factory(self) -> Any:
         return DesktopVideoTrack(width=self.DEFAULT_WIDTH, height=self.DEFAULT_HEIGHT, fps=self.DEFAULT_FPS)
 
+    def _prefer_mobile_safe_codecs(self, peer: Any) -> None:
+        if not RTCRtpSender or not hasattr(peer, "getTransceivers"):
+            return
+
+        capabilities = RTCRtpSender.getCapabilities("video")
+        if not capabilities or not getattr(capabilities, "codecs", None):
+            return
+
+        codecs = list(capabilities.codecs)
+
+        def _codec_priority(codec: Any) -> tuple[int, int, str]:
+            mime = str(getattr(codec, "mimeType", "") or "").lower()
+            parameters = getattr(codec, "parameters", {}) or {}
+            packetization_mode = str(parameters.get("packetization-mode", ""))
+            profile_level_id = str(parameters.get("profile-level-id", "")).lower()
+
+            if mime == "video/h264":
+                profile_rank = 0 if profile_level_id in {"42e01f", "42c01f", "42001f"} else 1
+                packetization_rank = 0 if packetization_mode in {"1", "0"} else 1
+                return (0, packetization_rank + profile_rank, mime)
+            if mime == "video/rtx":
+                return (1, 0, mime)
+            if mime == "video/vp8":
+                return (2, 0, mime)
+            if mime == "video/vp9":
+                return (3, 0, mime)
+            return (4, 0, mime)
+
+        preferred = sorted(codecs, key=_codec_priority)
+
+        for transceiver in peer.getTransceivers():
+            if str(getattr(transceiver, "kind", "") or "").lower() != "video":
+                continue
+            if hasattr(transceiver, "setCodecPreferences"):
+                transceiver.setCodecPreferences(preferred)
+
     def _attach_peer_observers(self, session: Dict[str, Any], peer: Any) -> None:
         if not hasattr(peer, "on"):
             return
@@ -356,6 +401,44 @@ class DesktopLiveStreamService:
                     )
                 elif state == "closed":
                     session["state"] = self.STATE_IDLE
+
+    def _sanitize_answer_sdp(self, sdp: str, *, preferred_host: Optional[str]) -> str:
+        normalized_host = str(preferred_host or "").strip().lower()
+        if not sdp or not normalized_host or normalized_host in {"127.0.0.1", "localhost"}:
+            return sdp
+
+        lines = sdp.splitlines()
+        candidate_lines = [line for line in lines if line.startswith("a=candidate:")]
+        if not candidate_lines:
+            return sdp
+
+        preferred_candidates = []
+        fallback_candidates = []
+        for line in candidate_lines:
+            lowered = line.lower()
+            if " typ srflx" in lowered or " typ relay" in lowered:
+                preferred_candidates.append(line)
+                continue
+            if f" {normalized_host} " in lowered:
+                preferred_candidates.append(line)
+                continue
+            fallback_candidates.append(line)
+
+        retained_candidates = preferred_candidates or candidate_lines
+        sanitized = []
+        c_line_rewritten = False
+        for line in lines:
+            if line.startswith("a=candidate:"):
+                if line in retained_candidates:
+                    sanitized.append(line)
+                continue
+            if line.startswith("c=IN IP4 ") and not c_line_rewritten:
+                sanitized.append(f"c=IN IP4 {normalized_host}")
+                c_line_rewritten = True
+                continue
+            sanitized.append(line)
+
+        return "\r\n".join(sanitized) + ("\r\n" if sanitized else "")
 
     async def _wait_for_ice(self, peer: Any, timeout_seconds: float = 5.0) -> None:
         if str(getattr(peer, "iceGatheringState", "complete")) == "complete":

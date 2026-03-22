@@ -28,6 +28,10 @@ function ensureDeviceId() {
   return next;
 }
 
+export function getJarvisDeviceId() {
+  return ensureDeviceId();
+}
+
 function normalizeBaseUrl(url: string) {
   const trimmed = (url || "").trim().replace(/\/+$/, "");
   if (!trimmed) {
@@ -454,6 +458,23 @@ export interface DesktopLiveOfferResponse {
   connection_state: string;
 }
 
+export interface DesktopControlActionRequest {
+  action: string;
+  x?: number;
+  y?: number;
+  delta?: number;
+  text?: string;
+  key?: string;
+  keys?: string[];
+}
+
+export interface DesktopControlActionResponse {
+  status: string;
+  action: string;
+  error?: string;
+  raw?: string;
+}
+
 export interface DesktopAgentResponse {
   status: string;
   response: string;
@@ -714,6 +735,11 @@ export const jarvisApi = {
     request<DesktopLiveStatusResponse>("/desktop/live/stop", {
       method: "POST",
       body: JSON.stringify({ live_session_id: liveSessionId }),
+    }),
+  desktopControlAction: (payload: DesktopControlActionRequest) =>
+    request<DesktopControlActionResponse>("/desktop/control/action", {
+      method: "POST",
+      body: JSON.stringify(payload),
     }),
   desktopSnapshot: () => request<DesktopSnapshotResponse>("/desktop/watch/snapshot?detail_level=brief&include_image=true"),
   desktopCommand: (command: string, sessionId?: string) =>

@@ -4,7 +4,7 @@ import { Capacitor } from "@capacitor/core";
 import { RouterProvider } from "react-router";
 import { router } from "./routes";
 import { AuthGate } from "./components/jarvis/AuthGate";
-import { GOOGLE_MOBILE_REDIRECT_URI, jarvisApi, normalizeError } from "./lib/jarvis";
+import { GOOGLE_MOBILE_REDIRECT_URI, getApiBaseUrl, getJarvisDeviceId, jarvisApi, normalizeError } from "./lib/jarvis";
 import { recordMissionEvent } from "./lib/missionFeed";
 import {
   addPhoneCompanionListener,
@@ -12,8 +12,35 @@ import {
   getPendingPhoneCompanionEvent,
   startPhoneCompanionMonitoring,
 } from "./lib/phoneCompanionNative";
+import {
+  addAssistantListener,
+  consumePendingAssistantLaunchContext,
+  configureAssistantNative,
+  executeAssistantAction,
+  type AssistantLaunchContext,
+  isAssistantNativeAvailable,
+  startAssistant,
+  startAssistantVoiceSession,
+} from "./lib/assistantNative";
+import { runAssistantLaunch } from "./lib/assistantLaunchCoordinator";
 
 export default function App() {
+  async function applyAssistantLaunch(context: AssistantLaunchContext) {
+    await runAssistantLaunch(context, {
+      navigate: (route) => router.navigate(route),
+      executeAction: async (action) => {
+        await executeAssistantAction(action);
+      },
+      startVoice: async () => {
+        const snapshot = await configureAssistantNative(getApiBaseUrl(), getJarvisDeviceId(), "Jarvis Android Frontend");
+        if (snapshot.configured) {
+          await startAssistant();
+        }
+        await startAssistantVoiceSession();
+      },
+    });
+  }
+
   useEffect(() => {
     if (!Capacitor.isNativePlatform()) {
       return;
@@ -22,7 +49,26 @@ export default function App() {
     async function handleDeepLink(url: string) {
       try {
         const parsed = new URL(url);
-        if (parsed.protocol !== "jarvisnewfrontend:" || parsed.host !== "oauth") {
+        if (parsed.protocol !== "jarvisnewfrontend:") {
+          return;
+        }
+
+        if (parsed.host === "assistant") {
+          await applyAssistantLaunch({
+            launchId: `deeplink:${Date.now()}:${parsed.pathname || "/voice"}`,
+            route: parsed.pathname || "/voice",
+            targetRoute: parsed.pathname || "/voice",
+            reason: parsed.searchParams.get("reason") || "assistant",
+            source: "deep_link",
+            sharedText: parsed.searchParams.get("shared") || "",
+            assistantAction: parsed.searchParams.get("assistantAction") || "",
+            deliveryState: "direct",
+            timestamp: Date.now(),
+          });
+          return;
+        }
+
+        if (parsed.host !== "oauth") {
           return;
         }
 
@@ -109,6 +155,72 @@ export default function App() {
 
     return () => {
       void listener.then((subscription) => subscription.remove());
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!isAssistantNativeAvailable()) {
+      return;
+    }
+
+    let disposed = false;
+    const subscriptions: Array<{ remove: () => Promise<void> }> = [];
+    let appStateListener: { remove: () => Promise<void> } | null = null;
+
+    async function syncAssistantConfig() {
+      const apiBaseUrl = getApiBaseUrl();
+      const deviceId = getJarvisDeviceId();
+      const snapshot = await configureAssistantNative(apiBaseUrl, deviceId, "Jarvis Android Frontend");
+      if (snapshot.configured && snapshot.serviceActive) {
+        await startAssistant();
+      }
+    }
+
+    async function consumeAndApplyPendingLaunchContext() {
+      const launchContext = await consumePendingAssistantLaunchContext();
+      if (!launchContext || disposed) {
+        return;
+      }
+      await applyAssistantLaunch(launchContext);
+    }
+
+    void syncAssistantConfig();
+    void consumeAndApplyPendingLaunchContext();
+    void CapacitorApp.addListener("appStateChange", (state) => {
+      if (disposed || !state.isActive) {
+        return;
+      }
+      void syncAssistantConfig();
+      void consumeAndApplyPendingLaunchContext();
+    }).then((subscription) => {
+      appStateListener = subscription;
+    });
+
+    const onConfigChanged = () => {
+      void syncAssistantConfig();
+    };
+    window.addEventListener("jarvis:config-changed", onConfigChanged);
+
+    void addAssistantListener("launch_context", () => {
+      if (disposed) {
+        return;
+      }
+      void consumeAndApplyPendingLaunchContext();
+    }).then((subscription) => {
+      if (subscription) {
+        subscriptions.push(subscription);
+      }
+    });
+
+    return () => {
+      disposed = true;
+      window.removeEventListener("jarvis:config-changed", onConfigChanged);
+      if (appStateListener) {
+        void appStateListener.remove();
+      }
+      subscriptions.forEach((subscription) => {
+        void subscription.remove();
+      });
     };
   }, []);
 

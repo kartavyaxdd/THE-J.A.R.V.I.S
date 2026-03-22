@@ -4,4 +4,10 @@
     <string name="title_activity_main">JARVIS</string>
     <string name="package_name">com.jarvis.newfrontend</string>
     <string name="custom_url_scheme">jarvisnewfrontend</string>
+    <string name="shortcut_talk_short">Talk</string>
+    <string name="shortcut_talk_long">Talk to JARVIS</string>
+    <string name="shortcut_type_short">Type</string>
+    <string name="shortcut_type_long">Open JARVIS chat</string>
+    <string name="shortcut_desktop_short">Desktop</string>
+    <string name="shortcut_desktop_long">Open desktop remote</string>
 </resources>
